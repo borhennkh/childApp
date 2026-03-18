@@ -2,7 +2,7 @@ class AppConstants {
   // API Configuration
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://192.168.100.37:3000',
+    defaultValue: 'http://192.168.1.18:3000',
   );
   
   // Storage Keys

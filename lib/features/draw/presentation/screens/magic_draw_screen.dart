@@ -1,0 +1,3094 @@
+import 'dart:async';
+import 'dart:math' show Random, cos, max, min, pi, sin;
+import 'dart:ui' show ImageFilter;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../../../../core/theme/app_theme.dart';
+
+class _PortalTokens {
+  const _PortalTokens._();
+
+  // Draw-screen palette aligned with the global app theme.
+  static const Color nightTop = AppTheme.backgroundDark;
+  static const Color nightMid = AppTheme.surfaceDark;
+  static const Color nightBottom = Color(0xFF2A1B4B);
+
+  static const Color cyanGlow = AppTheme.gradientStart;
+  static const Color cyanSoft = Color(0xFFD9CEFF);
+  static const Color goldSpark = AppTheme.gradientEnd;
+
+  static const Color portalFrameA = AppTheme.gradientStart;
+  static const Color portalFrameB = AppTheme.gradientEnd;
+  static const Color portalStroke = Color(0xFFCAB8FF);
+
+  static const Color canvasPaperTop = AppTheme.surfaceLight;
+  static const Color canvasPaperBottom = Color(0xFFF1EDFF);
+  static const Color canvasBorder = Color(0xFFDCD2FF);
+
+  static const Color dockGlass = Color(0x88482E84);
+  static const Color dockStroke = Color(0x66CAB8FF);
+  static const Color dockShadow = Color(0x88040A16);
+}
+
+enum _DrawColor { blue, green, yellow }
+
+extension _DrawColorX on _DrawColor {
+  Color get strokeColor => const {
+    _DrawColor.blue: Color(0xFF2196F3),
+    _DrawColor.green: Color(0xFF4CAF50),
+    _DrawColor.yellow: Color(0xFFFFEB3B),
+  }[this]!;
+
+  Color get bubbleColor => const {
+    _DrawColor.blue: Color(0xFF90CAF9),
+    _DrawColor.green: Color(0xFFA5D6A7),
+    _DrawColor.yellow: Color(0xFFFFF59D),
+  }[this]!;
+
+  String get label => const {
+    _DrawColor.blue: 'Blue',
+    _DrawColor.green: 'Green',
+    _DrawColor.yellow: 'Yellow',
+  }[this]!;
+
+  Color get glowColor => strokeColor.withOpacity(0.22);
+}
+
+class MagicDrawScreen extends StatefulWidget {
+  const MagicDrawScreen({super.key});
+
+  @override
+  State<MagicDrawScreen> createState() => _MagicDrawScreenState();
+}
+
+class _MagicDrawScreenState extends State<MagicDrawScreen>
+    with TickerProviderStateMixin {
+  final List<_DrawableShape> _shapes = [];
+  List<Offset?> _activeStroke = [];
+
+  bool _isDrawing = false;
+  int _invalidFrameCount = 0;
+  bool _pinchActive = false;
+  bool _isErasing = false;
+  int _eraseInvalidFrameCount = 0;
+  Offset? _eraseCenter;
+  double _eraseRadius = 0;
+
+  static const double _fingerExtendRatio = 1.10;
+  static const double _thumbExtendRatio = 1.18;
+  static const double _thumbExtendRatioForErase = 1.05;
+  static const double _pinchClosedRatio = 0.45;
+  static const double _pinchOpenRatio = 0.60;
+  static const int _drawExitBufferFrames = 5;
+  static const int _eraseExitBufferFrames = 3;
+
+  static const double _strokeMovementRatio = 0.020;
+  static const double _strokePointSpacingRatio = 0.08;
+
+  static const _controlChannel = MethodChannel('magic_draw/control');
+  static const _coordChannel = EventChannel('magic_draw/coordinates');
+
+  late final AnimationController _starCtrl;
+  late final AnimationController _ctaPulseCtrl;
+  late final AnimationController _transformCtrl;
+
+  final GlobalKey _canvasKey = GlobalKey();
+  Rect? _canvasRect;
+
+  List<Offset> _handLandmarks = [];
+  StreamSubscription<dynamic>? _coordSub;
+
+  _DrawColor _activeDrawColor = _DrawColor.blue;
+
+  _TouchTool _touchTool = _TouchTool.draw;
+  bool _showPalette = false;
+
+  bool _isTransforming = false;
+  List<_TransformSpark> _transformSparks = [];
+
+  static final Random _rng = Random();
+
+  @override
+  void initState() {
+    super.initState();
+    _starCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 6),
+    )..repeat();
+
+    _ctaPulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    )..repeat();
+
+    _transformCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2100),
+    );
+
+    _startTracking();
+  }
+
+  @override
+  void dispose() {
+    _starCtrl.dispose();
+    _ctaPulseCtrl.dispose();
+    _transformCtrl.dispose();
+    _coordSub?.cancel();
+    _controlChannel.invokeMethod<void>('stop').catchError((_) {});
+    super.dispose();
+  }
+
+  Future<void> _startTracking() async {
+    try {
+      await _controlChannel.invokeMethod<void>('start');
+      debugPrint('Native hand-tracking started');
+    } catch (error) {
+      debugPrint('Could not start native tracking: $error');
+    }
+
+    _coordSub = _coordChannel.receiveBroadcastStream().listen((event) {
+      if (!mounted) return;
+
+      final map = Map<String, dynamic>.from(event as Map);
+      final rawList = (map['landmarks'] as List?) ?? const [];
+      final screenSize = MediaQuery.of(context).size;
+
+      final screenLandmarks = rawList.map((entry) {
+        final lm = Map<String, dynamic>.from(entry as Map);
+        return Offset(
+          (lm['x'] as num).toDouble() * screenSize.width,
+          (lm['y'] as num).toDouble() * screenSize.height,
+        );
+      }).toList();
+
+      final localLandmarks = _mapToCanvas(screenLandmarks);
+
+      if (localLandmarks.length != 21) {
+        setState(() {
+          _handLandmarks = [];
+          _pinchActive = false;
+          _updateEraseState(eraseCondition: false);
+          _updateDrawState(drawCondition: false);
+          _eraseCenter = null;
+          _eraseRadius = 0;
+        });
+        _logDrawFrame(
+          indexExtended: false,
+          middleExtended: false,
+          ringExtended: false,
+          pinkyExtended: false,
+          thumbExtended: false,
+          thumbExtendedForErase: false,
+          pinchRatio: double.nan,
+          pinchClosed: false,
+          pinchOpen: false,
+          pinchActive: _pinchActive,
+          drawCondition: false,
+          isErasing: _isErasing,
+        );
+        return;
+      }
+
+      final palmCenter = _palmCenter(localLandmarks);
+      final handScale = max((localLandmarks[5] - localLandmarks[17]).distance, 1.0);
+
+      final indexExtended = _isFingerExtended(
+        localLandmarks,
+        pipIndex: 6,
+        tipIndex: 8,
+        palmCenter: palmCenter,
+      );
+      final middleExtended = _isFingerExtended(
+        localLandmarks,
+        pipIndex: 10,
+        tipIndex: 12,
+        palmCenter: palmCenter,
+      );
+      final ringExtended = _isFingerExtended(
+        localLandmarks,
+        pipIndex: 14,
+        tipIndex: 16,
+        palmCenter: palmCenter,
+      );
+      final pinkyExtended = _isFingerExtended(
+        localLandmarks,
+        pipIndex: 18,
+        tipIndex: 20,
+        palmCenter: palmCenter,
+      );
+      final thumbExtended = _isThumbExtended(
+        localLandmarks,
+        palmCenter: palmCenter,
+      );
+      final thumbExtendedForErase = _isThumbExtendedForErase(
+        localLandmarks,
+        palmCenter: palmCenter,
+      );
+
+      final pinchRatio = (localLandmarks[4] - localLandmarks[8]).distance / handScale;
+      final pinchClosed = pinchRatio < _pinchClosedRatio;
+      final pinchOpen = pinchRatio > _pinchOpenRatio;
+
+      _updatePinchState(pinchClosed: pinchClosed, pinchOpen: pinchOpen);
+
+      final drawCondition =
+          indexExtended &&
+          !middleExtended &&
+          !ringExtended &&
+          !pinkyExtended &&
+          !pinchClosed &&
+          !thumbExtended;
+
+      final eraseCondition =
+          indexExtended &&
+          middleExtended &&
+          ringExtended &&
+          pinkyExtended &&
+          thumbExtendedForErase;
+
+      setState(() {
+        _handLandmarks = localLandmarks;
+        _updateEraseState(eraseCondition: eraseCondition);
+
+        if (_isErasing) {
+          _eraseCenter = palmCenter;
+          _eraseRadius = handScale * 0.8;
+          _applyErase(_eraseCenter!, _eraseRadius);
+          _updateDrawState(drawCondition: false);
+        } else {
+          _eraseCenter = null;
+          _eraseRadius = 0;
+          _updateDrawState(drawCondition: drawCondition);
+          if (_isDrawing) {
+            _appendStrokePoint(localLandmarks[8], handScale);
+          }
+        }
+      });
+
+      _logDrawFrame(
+        indexExtended: indexExtended,
+        middleExtended: middleExtended,
+        ringExtended: ringExtended,
+        pinkyExtended: pinkyExtended,
+        thumbExtended: thumbExtended,
+        thumbExtendedForErase: thumbExtendedForErase,
+        pinchRatio: pinchRatio,
+        pinchClosed: pinchClosed,
+        pinchOpen: pinchOpen,
+        pinchActive: _pinchActive,
+        drawCondition: drawCondition,
+        isErasing: _isErasing,
+      );
+    }, onError: (error) => debugPrint('Coordinate stream error: $error'));
+  }
+
+  void _scheduleCanvasRectUpdate() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+
+      final context = _canvasKey.currentContext;
+      if (context == null) return;
+
+      final renderObject = context.findRenderObject();
+      if (renderObject is! RenderBox || !renderObject.hasSize) return;
+
+      final topLeft = renderObject.localToGlobal(Offset.zero);
+      final rect = topLeft & renderObject.size;
+
+      final previous = _canvasRect;
+      final changed =
+          previous == null ||
+          (previous.left - rect.left).abs() > 0.5 ||
+          (previous.top - rect.top).abs() > 0.5 ||
+          (previous.width - rect.width).abs() > 0.5 ||
+          (previous.height - rect.height).abs() > 0.5;
+
+      if (changed) {
+        setState(() {
+          _canvasRect = rect;
+        });
+      }
+    });
+  }
+
+  List<Offset> _mapToCanvas(List<Offset> screenLandmarks) {
+    final rect = _canvasRect;
+    if (rect == null || screenLandmarks.isEmpty) return [];
+    return screenLandmarks
+        .map((point) => Offset(point.dx - rect.left, point.dy - rect.top))
+        .toList();
+  }
+
+  Offset _palmCenter(List<Offset> landmarks) {
+    return Offset(
+      (landmarks[0].dx + landmarks[5].dx + landmarks[9].dx + landmarks[13].dx + landmarks[17].dx) / 5,
+      (landmarks[0].dy + landmarks[5].dy + landmarks[9].dy + landmarks[13].dy + landmarks[17].dy) / 5,
+    );
+  }
+
+  bool _isFingerExtended(
+    List<Offset> landmarks, {
+    required int pipIndex,
+    required int tipIndex,
+    required Offset palmCenter,
+  }) {
+    final tipDistance = (landmarks[tipIndex] - palmCenter).distance;
+    final pipDistance = (landmarks[pipIndex] - palmCenter).distance;
+    return tipDistance > pipDistance * _fingerExtendRatio;
+  }
+
+  bool _isThumbExtended(List<Offset> landmarks, {required Offset palmCenter}) {
+    final thumbTipDistance = (landmarks[4] - palmCenter).distance;
+    final thumbIpDistance = (landmarks[3] - palmCenter).distance;
+    return thumbTipDistance > thumbIpDistance * _thumbExtendRatio;
+  }
+
+  bool _isThumbExtendedForErase(
+    List<Offset> landmarks, {
+    required Offset palmCenter,
+  }) {
+    final thumbTipDistance = (landmarks[4] - palmCenter).distance;
+    final thumbIpDistance = (landmarks[3] - palmCenter).distance;
+    return thumbTipDistance > thumbIpDistance * _thumbExtendRatioForErase;
+  }
+
+  void _updatePinchState({
+    required bool pinchClosed,
+    required bool pinchOpen,
+  }) {
+    if (_pinchActive) {
+      if (pinchOpen) {
+        _pinchActive = false;
+      }
+      return;
+    }
+
+    if (pinchClosed) {
+      _pinchActive = true;
+    }
+  }
+
+  void _updateDrawState({required bool drawCondition}) {
+    if (drawCondition) {
+      _isDrawing = true;
+      _invalidFrameCount = 0;
+      return;
+    }
+
+    _invalidFrameCount += 1;
+    if (_invalidFrameCount < _drawExitBufferFrames) {
+      return;
+    }
+
+    if (_isDrawing) {
+      _commitActiveStroke();
+    }
+
+    _isDrawing = false;
+    _invalidFrameCount = 0;
+  }
+
+  void _updateEraseState({required bool eraseCondition}) {
+    if (eraseCondition) {
+      _isErasing = true;
+      _eraseInvalidFrameCount = 0;
+      return;
+    }
+
+    _eraseInvalidFrameCount += 1;
+    if (_eraseInvalidFrameCount < _eraseExitBufferFrames) {
+      return;
+    }
+
+    _isErasing = false;
+    _eraseInvalidFrameCount = 0;
+  }
+
+  void _appendStrokePoint(Offset point, double handScale) {
+    if (!_isInsideCanvas(point)) {
+      if (_activeStroke.isNotEmpty && _activeStroke.last != null) {
+        _activeStroke.add(null);
+      }
+      return;
+    }
+
+    final lastPoint = _lastStrokePoint();
+    final minMovement = max(2.0, handScale * _strokeMovementRatio);
+    final pointSpacing = max(3.0, handScale * _strokePointSpacingRatio);
+
+    if (lastPoint == null ||
+        _activeStroke.isEmpty ||
+        _activeStroke.last == null) {
+      _activeStroke.add(point);
+      return;
+    }
+
+    final distance = (point - lastPoint).distance;
+    if (distance < minMovement) {
+      return;
+    }
+
+    final segments = max(1, (distance / pointSpacing).floor());
+    for (int i = 1; i <= segments; i++) {
+      final t = i / segments;
+      _activeStroke.add(Offset.lerp(lastPoint, point, t)!);
+    }
+  }
+
+  Offset? _lastStrokePoint() {
+    for (int i = _activeStroke.length - 1; i >= 0; i--) {
+      final point = _activeStroke[i];
+      if (point != null) {
+        return point;
+      }
+    }
+    return null;
+  }
+
+  Size _canvasSize() {
+    final context = _canvasKey.currentContext;
+    if (context == null) {
+      return Size.zero;
+    }
+
+    final renderObject = context.findRenderObject();
+    if (renderObject is RenderBox && renderObject.hasSize) {
+      return renderObject.size;
+    }
+
+    return Size.zero;
+  }
+
+  bool _isInsideCanvas(Offset point) {
+    final size = _canvasSize();
+    if (size == Size.zero) {
+      return false;
+    }
+
+    return point.dx >= 0 &&
+        point.dy >= 0 &&
+        point.dx <= size.width &&
+        point.dy <= size.height;
+  }
+
+  void _commitActiveStroke() {
+    final committedPoints = List<Offset?>.from(_activeStroke);
+    while (committedPoints.isNotEmpty && committedPoints.last == null) {
+      committedPoints.removeLast();
+    }
+    while (committedPoints.isNotEmpty && committedPoints.first == null) {
+      committedPoints.removeAt(0);
+    }
+
+    if (committedPoints.any((point) => point != null)) {
+      _shapes.add(
+        _DrawableShape(
+          points: committedPoints,
+          color: _activeDrawColor,
+        ),
+      );
+    }
+
+    _activeStroke = [];
+  }
+
+  void _applyErase(Offset center, double radius) {
+    _activeStroke = _erasePoints(_activeStroke, center, radius);
+
+    final updated = <_DrawableShape>[];
+    for (final shape in _shapes) {
+      final worldPoints = shape.points
+          .map((point) => point == null ? null : point + shape.offset)
+          .toList();
+
+      final erased = _erasePoints(worldPoints, center, radius);
+      final hasRemainingPoints = erased.any((point) => point != null);
+      if (!hasRemainingPoints) {
+        continue;
+      }
+
+      final localPoints = erased
+          .map((point) => point == null ? null : point - shape.offset)
+          .toList();
+
+      updated.add(
+        _DrawableShape(points: localPoints, color: shape.color)
+          ..offset = shape.offset,
+      );
+    }
+
+    _shapes
+      ..clear()
+      ..addAll(updated);
+  }
+
+  List<Offset?> _erasePoints(
+    List<Offset?> points,
+    Offset center,
+    double radius,
+  ) {
+    final result = <Offset?>[];
+    final radiusSquared = radius * radius;
+    bool previousWasErased = false;
+
+    for (final point in points) {
+      if (point == null) {
+        result.add(null);
+        previousWasErased = false;
+        continue;
+      }
+
+      final dx = point.dx - center.dx;
+      final dy = point.dy - center.dy;
+      final inside = dx * dx + dy * dy <= radiusSquared;
+
+      if (inside) {
+        if (!previousWasErased && result.isNotEmpty && result.last != null) {
+          result.add(null);
+        }
+        previousWasErased = true;
+      } else {
+        result.add(point);
+        previousWasErased = false;
+      }
+    }
+
+    return result;
+  }
+
+  void _logDrawFrame({
+    required bool indexExtended,
+    required bool middleExtended,
+    required bool ringExtended,
+    required bool pinkyExtended,
+    required bool thumbExtended,
+    required bool thumbExtendedForErase,
+    required double pinchRatio,
+    required bool pinchClosed,
+    required bool pinchOpen,
+    required bool pinchActive,
+    required bool drawCondition,
+    required bool isErasing,
+  }) {
+    final pinchText = pinchRatio.isNaN
+        ? 'NaN'
+        : pinchRatio.toStringAsFixed(3);
+
+    debugPrint(
+      'DRAW_FRAME '
+      'indexExtended=$indexExtended '
+      'middleExtended=$middleExtended '
+      'ringExtended=$ringExtended '
+      'pinkyExtended=$pinkyExtended '
+      'thumbExtended=$thumbExtended '
+      'thumbExtendedForErase=$thumbExtendedForErase '
+      'pinchRatio=$pinchText '
+      'pinchClosed=$pinchClosed '
+      'pinchOpen=$pinchOpen '
+      'pinchActive=$pinchActive '
+      'drawCondition=$drawCondition '
+      'isDrawing=$_isDrawing '
+      'isErasing=$isErasing '
+      'invalidFrameCount=$_invalidFrameCount',
+    );
+  }
+
+  void _onTouchStart(Offset position) {
+    // Intentionally empty while gesture/drawing logic is rebuilt.
+  }
+
+  void _onTouchUpdate(Offset position) {
+    // Intentionally empty while gesture/drawing logic is rebuilt.
+  }
+
+  void _onTouchEnd() {}
+
+  void _clearCanvas() {
+    setState(() {
+      _shapes.clear();
+      _activeStroke.clear();
+      _isDrawing = false;
+      _invalidFrameCount = 0;
+      _isErasing = false;
+      _eraseInvalidFrameCount = 0;
+      _eraseCenter = null;
+      _eraseRadius = 0;
+      _showPalette = false;
+    });
+  }
+
+  bool get _hasDrawing {
+    final hasShapePoints = _shapes.any(
+      (shape) => shape.points.any((point) => point != null),
+    );
+    final hasActivePoints = _activeStroke.any((point) => point != null);
+    return hasShapePoints || hasActivePoints;
+  }
+
+  _DrawingSnapshot _buildSnapshot() {
+    final copiedShapes = _shapes.map((shape) => shape.copy()).toList();
+    if (_activeStroke.any((point) => point != null)) {
+      copiedShapes.add(
+        _DrawableShape(
+          points: List<Offset?>.from(_activeStroke),
+          color: _activeDrawColor,
+        ),
+      );
+    }
+    return _DrawingSnapshot(shapes: copiedShapes);
+  }
+
+  List<_TransformSpark> _buildTransformSparks(List<_DrawableShape> shapes) {
+    final anchors = <Offset>[];
+    for (final shape in shapes) {
+      for (final point in shape.points) {
+        if (point != null) {
+          anchors.add(point + shape.offset);
+        }
+      }
+    }
+
+    if (anchors.isEmpty) return const [];
+    anchors.shuffle(_rng);
+
+    const sparkColors = [
+      Color(0xFFB7A7FF),
+      Color(0xFFD2BEFF),
+      Color(0xFFE6D8FF),
+      Color(0xFFFFFFFF),
+    ];
+
+    final count = min(anchors.length, 96);
+    return List.generate(count, (index) {
+      final angle = _rng.nextDouble() * 2 * pi;
+      final distance = 6 + _rng.nextDouble() * 28;
+      return _TransformSpark(
+        anchor: anchors[index],
+        drift: Offset(cos(angle) * distance, sin(angle) * distance),
+        size: 1.1 + _rng.nextDouble() * 1.9,
+        seed: _rng.nextDouble(),
+        color: sparkColors[_rng.nextInt(sparkColors.length)],
+      );
+    });
+  }
+
+  Future<void> _bringToLife() async {
+    final snapshot = _buildSnapshot();
+    if (snapshot.shapes.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Draw something first to start the magic.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _showPalette = false;
+      _isTransforming = true;
+      _transformSparks = _buildTransformSparks(snapshot.shapes);
+    });
+
+    await _transformCtrl.forward(from: 0);
+    if (!mounted) return;
+
+    setState(() {
+      _isTransforming = false;
+    });
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) =>
+            _BeforeAfterRevealScreen(snapshot: snapshot, prompt: null),
+      ),
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _transformCtrl.value = 0;
+      _transformSparks = [];
+    });
+  }
+
+  Widget _buildTopBar() {
+    return Row(
+      children: [
+        _BubbleIconButton(
+          icon: Icons.arrow_back_ios_new_rounded,
+          onTap: () => Navigator.of(context).pop(),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              gradient: LinearGradient(
+                colors: [
+                  _PortalTokens.cyanGlow.withOpacity(0.18),
+                  _PortalTokens.portalFrameB.withOpacity(0.42),
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              border: Border.all(
+                color: _PortalTokens.cyanSoft.withOpacity(0.45),
+                width: 1.0,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: _PortalTokens.cyanGlow.withOpacity(0.22),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Magic Lab',
+                  style: GoogleFonts.nunito(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.2,
+                    height: 1,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Draw it, then spark it to life',
+                  style: GoogleFonts.inter(
+                    color: _PortalTokens.cyanSoft.withOpacity(0.92),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        _BubbleIconButton(icon: Icons.refresh_rounded, onTap: _clearCanvas),
+      ],
+    );
+  }
+
+  Widget _buildCanvasArea(double transformProgress) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(34),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [_PortalTokens.portalFrameA, _PortalTokens.portalFrameB],
+        ),
+        border: Border.all(
+          color: _PortalTokens.portalStroke.withOpacity(0.55),
+          width: 1.4,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: _PortalTokens.cyanGlow.withOpacity(0.28),
+            blurRadius: 24,
+            spreadRadius: 1,
+            offset: const Offset(0, 12),
+          ),
+          BoxShadow(
+            color: _PortalTokens.goldSpark.withOpacity(0.14),
+            blurRadius: 20,
+            spreadRadius: 1,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(6),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      _PortalTokens.canvasPaperTop,
+                      _PortalTokens.canvasPaperBottom,
+                    ],
+                  ),
+                  border: Border.all(
+                    color: _PortalTokens.canvasBorder,
+                    width: 1,
+                  ),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: AnimatedBuilder(
+                animation: _starCtrl,
+                builder: (context, _) {
+                  return IgnorePointer(
+                    child: CustomPaint(
+                      painter: _CanvasSparklePainter(progress: _starCtrl.value),
+                      child: const SizedBox.expand(),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _starCtrl,
+                  builder: (context, _) {
+                    return CustomPaint(
+                      painter: _PortalBorderSparkPainter(
+                        progress: _starCtrl.value,
+                      ),
+                      child: const SizedBox.expand(),
+                    );
+                  },
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: Alignment.center,
+                      radius: 1.08,
+                      colors: [
+                        Colors.transparent,
+                        const Color(0xFF24164A).withOpacity(0.14),
+                      ],
+                      stops: const [0.72, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: Container(
+                key: _canvasKey,
+                color: Colors.transparent,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (details) => _onTouchStart(details.localPosition),
+                  onPanUpdate: (details) =>
+                      _onTouchUpdate(details.localPosition),
+                  onPanEnd: (_) => _onTouchEnd(),
+                  child: AnimatedBuilder(
+                    animation: _transformCtrl,
+                    builder: (context, _) {
+                      return CustomPaint(
+                        painter: _SketchCanvasPainter(
+                          shapes: _shapes,
+                          activeStroke: _activeStroke,
+                          landmarks: _handLandmarks,
+                          selectedShape: null,
+                          drawColor: _activeDrawColor,
+                          gestureMode:
+                              _isErasing
+                                  ? _GestureMode.erasing
+                                  : _isDrawing
+                                  ? _GestureMode.drawing
+                                  : _GestureMode.idle,
+                          eraseCenter: _eraseCenter,
+                          eraseRadius: _eraseRadius,
+                          transformProgress: transformProgress,
+                          transformSparks: _transformSparks,
+                          drawParticles: const <_DrawingParticle>[],
+                        ),
+                        child: const SizedBox.expand(),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+            Positioned(top: 8, left: 8, right: 8, child: _buildTopBar()),
+            Positioned(
+              top: 72,
+              right: 12,
+              child: IgnorePointer(child: _buildGestureStatusOverlay()),
+            ),
+            if (_showPalette)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 14,
+                child: _buildFloatingPalette(),
+              ),
+            if (_handLandmarks.isEmpty && !_isTransforming)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: AnimatedBuilder(
+                    animation: _starCtrl,
+                    builder: (context, _) {
+                      return _HandMagicHint(progress: _starCtrl.value);
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildColorPalette() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 12,
+        runSpacing: 10,
+        children: _DrawColor.values.map((color) {
+          return _ColorBubbleButton(
+            color: color,
+            selected: _activeDrawColor == color,
+            onTap: () {
+              setState(() {
+                _activeDrawColor = color;
+                _showPalette = false;
+              });
+            },
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildFloatingPalette() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        color: _PortalTokens.dockGlass,
+        border: Border.all(color: _PortalTokens.dockStroke, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: _PortalTokens.cyanGlow.withOpacity(0.18),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: _buildColorPalette(),
+    );
+  }
+
+  Widget _buildGestureStatusOverlay() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        _buildModeIndicator(),
+        const SizedBox(height: 10),
+        _buildGestureColorIndicator(),
+      ],
+    );
+  }
+
+  Widget _buildModeIndicator() {
+    final hasHand = _handLandmarks.length == 21;
+    final mode = _isErasing
+        ? _GestureMode.erasing
+        : _isDrawing
+        ? _GestureMode.drawing
+        : _GestureMode.idle;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        color: _PortalTokens.dockGlass.withOpacity(0.94),
+        border: Border.all(color: mode.accentColor.withOpacity(0.36), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: mode.accentColor.withOpacity(0.18),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 152),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: mode.accentColor.withOpacity(0.18),
+                border: Border.all(
+                  color: mode.accentColor.withOpacity(0.34),
+                  width: 1,
+                ),
+              ),
+              child: Icon(mode.icon, color: Colors.white, size: 18),
+            ),
+            const SizedBox(width: 10),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  mode.label,
+                  style: GoogleFonts.nunito(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    height: 1,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  hasHand ? mode.hint : 'Show your hand',
+                  style: GoogleFonts.inter(
+                    color: _PortalTokens.cyanSoft.withOpacity(0.88),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    height: 1,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGestureColorIndicator() {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        color: _PortalTokens.dockGlass.withOpacity(0.94),
+        border: Border.all(
+          color: _PortalTokens.portalStroke.withOpacity(0.28),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: _PortalTokens.cyanGlow.withOpacity(0.14),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Gesture Color',
+            style: GoogleFonts.nunito(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              height: 1,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: _DrawColor.values.map((color) {
+              final isActive = _activeDrawColor == color;
+              const progress = 0.0;
+
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: AnimatedScale(
+                  duration: const Duration(milliseconds: 160),
+                  scale: isActive ? 1.12 : 1 + (progress * 0.06),
+                  curve: Curves.easeOut,
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: color.bubbleColor,
+                      border: Border.all(
+                        color: isActive
+                            ? Colors.white
+                            : color.strokeColor.withOpacity(
+                                0.28 + progress * 0.48,
+                              ),
+                        width: isActive ? 2.1 : 1.0,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: color.strokeColor.withOpacity(
+                            isActive ? 0.50 : 0.16 + progress * 0.18,
+                          ),
+                          blurRadius: isActive ? 12 : 7,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${_activeDrawColor.label} • 2 / 3 / 4 fingers',
+            style: GoogleFonts.inter(
+              color: _PortalTokens.cyanSoft.withOpacity(0.88),
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomPanel() {
+    return SizedBox(
+      height: 110,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: FractionallySizedBox(
+          widthFactor: 0.97,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(28),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(28),
+                  color: _PortalTokens.dockGlass,
+                  border: Border.all(color: _PortalTokens.dockStroke, width: 1),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: _PortalTokens.dockShadow,
+                      blurRadius: 22,
+                      offset: Offset(0, 12),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 6,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _ToolBubbleButton(
+                              icon: Icons.edit_rounded,
+                              label: 'Draw',
+                              selected: _touchTool == _TouchTool.draw,
+                              onTap: () {
+                                setState(() {
+                                  _touchTool = _TouchTool.draw;
+                                  _showPalette = false;
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ToolBubbleButton(
+                              icon: Icons.palette_rounded,
+                              label: 'Color',
+                              selected: _showPalette,
+                              onTap: () {
+                                setState(() {
+                                  _showPalette = !_showPalette;
+                                  _touchTool = _TouchTool.draw;
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ToolBubbleButton(
+                              icon: Icons.cleaning_services_rounded,
+                              label: 'Erase',
+                              selected: _touchTool == _TouchTool.erase,
+                              onTap: () {
+                                setState(() {
+                                  _touchTool = _TouchTool.erase;
+                                  _showPalette = false;
+                                });
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 5,
+                      child: _MagicActionStripButton(
+                        enabled: _hasDrawing && !_isTransforming,
+                        pulse: _ctaPulseCtrl,
+                        onTap: _hasDrawing && !_isTransforming
+                            ? _bringToLife
+                            : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _scheduleCanvasRectUpdate();
+    final transformProgress = _isTransforming ? _transformCtrl.value : 0.0;
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          _MagicBackground(starAnim: _starCtrl),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final whiteboardHeight = max(
+                    0.0,
+                    constraints.maxHeight * 0.90,
+                  );
+                  final controlsHeight = max(
+                    0.0,
+                    constraints.maxHeight - whiteboardHeight,
+                  );
+
+                  return Column(
+                    children: [
+                      SizedBox(
+                        height: whiteboardHeight,
+                        child: _buildCanvasArea(transformProgress),
+                      ),
+                      SizedBox(
+                        height: controlsHeight,
+                        child: Center(child: _buildBottomPanel()),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+          if (_isTransforming)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _transformCtrl,
+                  builder: (context, _) {
+                    return _MagicTransformationOverlay(
+                      progress: _transformCtrl.value,
+                      canvasRect: _canvasRect,
+                    );
+                  },
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _GestureMode { idle, drawing, moving, erasing }
+
+enum _TouchTool { draw, erase }
+
+extension _GestureModeX on _GestureMode {
+  String get label => const {
+    _GestureMode.idle: 'Idle',
+    _GestureMode.drawing: 'Draw',
+    _GestureMode.moving: 'Move',
+    _GestureMode.erasing: 'Erase',
+  }[this]!;
+
+  String get hint => const {
+    _GestureMode.idle: 'Closed fist or color pose',
+    _GestureMode.drawing: 'Index finger only',
+    _GestureMode.moving: 'Pinch to move last shape',
+    _GestureMode.erasing: 'Open hand (thumb out) erase',
+  }[this]!;
+
+  IconData get icon => const {
+    _GestureMode.idle: Icons.pan_tool_alt_rounded,
+    _GestureMode.drawing: Icons.edit_rounded,
+    _GestureMode.moving: Icons.pan_tool_rounded,
+    _GestureMode.erasing: Icons.cleaning_services_rounded,
+  }[this]!;
+
+  Color get accentColor => {
+    _GestureMode.idle: const Color(0xFFA892FF),
+    _GestureMode.drawing: _DrawColor.blue.strokeColor,
+    _GestureMode.moving: const Color(0xFF9C86FF),
+    _GestureMode.erasing: _DrawColor.yellow.strokeColor,
+  }[this]!;
+}
+
+class _DrawableShape {
+  _DrawableShape({required List<Offset?> points, this.color = _DrawColor.blue})
+    : points = List.from(points);
+
+  final List<Offset?> points;
+  final _DrawColor color;
+  Offset offset = Offset.zero;
+
+  Offset get center {
+    final pts = points.whereType<Offset>().toList();
+    if (pts.isEmpty) return Offset.zero;
+
+    double sumX = 0;
+    double sumY = 0;
+    for (final point in pts) {
+      sumX += point.dx;
+      sumY += point.dy;
+    }
+    return Offset(sumX / pts.length, sumY / pts.length) + offset;
+  }
+
+  _DrawableShape copy() {
+    return _DrawableShape(points: List.from(points), color: color)
+      ..offset = offset;
+  }
+}
+
+class _DrawingSnapshot {
+  const _DrawingSnapshot({required this.shapes});
+  final List<_DrawableShape> shapes;
+}
+
+class _TransformSpark {
+  const _TransformSpark({
+    required this.anchor,
+    required this.drift,
+    required this.size,
+    required this.seed,
+    required this.color,
+  });
+
+  final Offset anchor;
+  final Offset drift;
+  final double size;
+  final double seed;
+  final Color color;
+}
+
+class _DrawingParticle {
+  _DrawingParticle({
+    required this.position,
+    required this.velocity,
+    required this.lifetime,
+    required this.size,
+    required this.color,
+  });
+
+  Offset position;
+  Offset velocity;
+  final double lifetime;
+  final double size;
+  final Color color;
+  double age = 0;
+}
+
+class _MagicBackground extends StatelessWidget {
+  const _MagicBackground({required this.starAnim});
+  final Animation<double> starAnim;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                _PortalTokens.nightTop,
+                _PortalTokens.nightMid,
+                _PortalTokens.nightBottom,
+              ],
+            ),
+          ),
+        ),
+        Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                _PortalTokens.cyanGlow.withOpacity(0.06),
+                Colors.transparent,
+                _PortalTokens.goldSpark.withOpacity(0.05),
+              ],
+              stops: const [0.0, 0.55, 1.0],
+            ),
+          ),
+        ),
+        Positioned(
+          top: -140,
+          left: -70,
+          child: Container(
+            width: 320,
+            height: 320,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _PortalTokens.cyanGlow.withOpacity(0.11),
+              boxShadow: [
+                BoxShadow(
+                  color: _PortalTokens.cyanGlow.withOpacity(0.28),
+                  blurRadius: 140,
+                  spreadRadius: 35,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Positioned(
+          bottom: -140,
+          right: -50,
+          child: Container(
+            width: 300,
+            height: 300,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _PortalTokens.goldSpark.withOpacity(0.09),
+              boxShadow: [
+                BoxShadow(
+                  color: _PortalTokens.goldSpark.withOpacity(0.22),
+                  blurRadius: 130,
+                  spreadRadius: 26,
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedBuilder(
+          animation: starAnim,
+          builder: (context, _) {
+            return Stack(
+              children: [
+                CustomPaint(
+                  painter: _StarFieldPainter(progress: starAnim.value),
+                  child: const SizedBox.expand(),
+                ),
+                CustomPaint(
+                  painter: _CosmicDustPainter(progress: starAnim.value),
+                  child: const SizedBox.expand(),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _StarFieldPainter extends CustomPainter {
+  _StarFieldPainter({required this.progress});
+  final double progress;
+
+  static const List<List<double>> _stars = [
+    [0.09, 0.10, 2.6, 0.00],
+    [0.22, 0.16, 1.6, 0.18],
+    [0.38, 0.08, 2.0, 0.35],
+    [0.54, 0.14, 1.8, 0.52],
+    [0.70, 0.09, 2.7, 0.67],
+    [0.86, 0.18, 1.7, 0.85],
+    [0.12, 0.33, 1.8, 0.24],
+    [0.30, 0.28, 2.2, 0.40],
+    [0.48, 0.36, 1.6, 0.58],
+    [0.66, 0.30, 2.1, 0.73],
+    [0.84, 0.38, 1.5, 0.91],
+    [0.06, 0.55, 2.0, 0.12],
+    [0.25, 0.62, 1.6, 0.33],
+    [0.43, 0.58, 2.4, 0.48],
+    [0.61, 0.68, 1.5, 0.63],
+    [0.79, 0.60, 2.1, 0.78],
+    [0.92, 0.72, 1.8, 0.95],
+    [0.16, 0.84, 2.5, 0.21],
+    [0.36, 0.90, 1.7, 0.45],
+    [0.58, 0.88, 2.0, 0.62],
+    [0.76, 0.92, 1.6, 0.80],
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final star in _stars) {
+      final x = star[0] * size.width;
+      final y = star[1] * size.height;
+      final radius = star[2];
+      final phase = star[3];
+      final pulse = 0.4 + 0.6 * ((sin((progress + phase) * 2 * pi) + 1) * 0.5);
+      final tint = phase > 0.6
+          ? _PortalTokens.goldSpark
+          : _PortalTokens.cyanSoft;
+
+      final paint = Paint()
+        ..color = Color.lerp(
+          Colors.white,
+          tint,
+          0.35,
+        )!.withOpacity(0.08 + 0.34 * pulse)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5);
+
+      canvas.drawCircle(Offset(x, y), radius, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StarFieldPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _CosmicDustPainter extends CustomPainter {
+  _CosmicDustPainter({required this.progress});
+  final double progress;
+
+  static const List<List<double>> _motes = [
+    [0.16, 0.22, 22, 0.0],
+    [0.34, 0.30, 16, 0.2],
+    [0.61, 0.26, 18, 0.4],
+    [0.80, 0.38, 14, 0.6],
+    [0.22, 0.60, 20, 0.15],
+    [0.47, 0.74, 17, 0.32],
+    [0.73, 0.68, 21, 0.52],
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (int i = 0; i < _motes.length; i++) {
+      final mote = _motes[i];
+      final px = mote[0];
+      final py = mote[1];
+      final radius = mote[2];
+      final phase = mote[3];
+
+      final bob = sin((progress + phase) * 2 * pi) * 8;
+      final center = Offset(px * size.width, py * size.height + bob);
+      final tint = i.isEven ? _PortalTokens.cyanGlow : _PortalTokens.goldSpark;
+
+      final paint = Paint()
+        ..color = tint.withOpacity(0.055)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 28);
+
+      canvas.drawCircle(center, radius, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CosmicDustPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _CanvasSparklePainter extends CustomPainter {
+  _CanvasSparklePainter({required this.progress});
+  final double progress;
+
+  static const List<List<double>> _sparkleAnchors = [
+    [0.08, 0.12, 1.6, 0.05],
+    [0.14, 0.84, 1.4, 0.22],
+    [0.24, 0.08, 1.1, 0.40],
+    [0.76, 0.10, 1.5, 0.58],
+    [0.88, 0.22, 1.3, 0.76],
+    [0.90, 0.72, 1.6, 0.90],
+    [0.16, 0.50, 1.1, 0.35],
+    [0.82, 0.48, 1.2, 0.67],
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final core = Paint()..style = PaintingStyle.fill;
+    final glow = Paint()
+      ..style = PaintingStyle.fill
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5);
+
+    for (final entry in _sparkleAnchors) {
+      final x = entry[0] * size.width;
+      final y = entry[1] * size.height;
+      final radius = entry[2];
+      final phase = entry[3];
+      final pulse = 0.5 + 0.5 * sin((progress + phase) * 2 * pi);
+      final opacity = 0.05 + 0.15 * pulse;
+      final tint = phase > 0.55
+          ? _PortalTokens.goldSpark
+          : _PortalTokens.cyanGlow;
+
+      glow.color = tint.withOpacity(opacity * 0.45);
+      core.color = Color.lerp(Colors.white, tint, 0.35)!.withOpacity(opacity);
+
+      canvas.drawCircle(Offset(x, y), radius * 2.6, glow);
+      canvas.drawCircle(Offset(x, y), radius, core);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CanvasSparklePainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _PortalBorderSparkPainter extends CustomPainter {
+  _PortalBorderSparkPainter({required this.progress});
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final glow = Paint()
+      ..style = PaintingStyle.fill
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.4);
+    final core = Paint()..style = PaintingStyle.fill;
+
+    for (int i = 0; i < 14; i++) {
+      final t = i / 14;
+      final angle = (progress * 2 * pi) + (t * 2 * pi);
+      final edgeX = (0.5 + cos(angle) * 0.47) * size.width;
+      final edgeY = (0.5 + sin(angle) * 0.47) * size.height;
+      final blink = 0.35 + 0.65 * ((sin(progress * 6 * pi + i) + 1) * 0.5);
+      final tint = i.isEven ? _PortalTokens.cyanGlow : _PortalTokens.goldSpark;
+
+      glow.color = tint.withOpacity(0.14 * blink);
+      core.color = Color.lerp(
+        Colors.white,
+        tint,
+        0.5,
+      )!.withOpacity(0.42 * blink);
+
+      canvas.drawCircle(Offset(edgeX, edgeY), 4.4, glow);
+      canvas.drawCircle(Offset(edgeX, edgeY), 1.35, core);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PortalBorderSparkPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _SketchCanvasPainter extends CustomPainter {
+  _SketchCanvasPainter({
+    required this.shapes,
+    required this.activeStroke,
+    required this.landmarks,
+    required this.drawColor,
+    required this.gestureMode,
+    required this.transformProgress,
+    required this.transformSparks,
+    required this.drawParticles,
+    this.selectedShape,
+    this.eraseCenter,
+    this.eraseRadius = 0,
+  });
+
+  final List<_DrawableShape> shapes;
+  final List<Offset?> activeStroke;
+  final List<Offset> landmarks;
+  final _DrawableShape? selectedShape;
+  final _DrawColor drawColor;
+  final _GestureMode gestureMode;
+  final Offset? eraseCenter;
+  final double eraseRadius;
+  final double transformProgress;
+  final List<_TransformSpark> transformSparks;
+  final List<_DrawingParticle> drawParticles;
+
+  static const List<List<int>> _connections = [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [3, 4],
+    [0, 5],
+    [5, 6],
+    [6, 7],
+    [7, 8],
+    [0, 9],
+    [9, 10],
+    [10, 11],
+    [11, 12],
+    [0, 13],
+    [13, 14],
+    [14, 15],
+    [15, 16],
+    [0, 17],
+    [17, 18],
+    [18, 19],
+    [19, 20],
+  ];
+
+  static final Paint _strokeGlow = Paint()
+    ..strokeWidth = 10
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..style = PaintingStyle.stroke
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
+
+  static final Paint _strokeCore = Paint()
+    ..strokeWidth = 4.2
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..style = PaintingStyle.stroke;
+
+  static final Paint _selectionPaint = Paint()
+    ..color = const Color(0xFFA47DFF).withOpacity(0.40)
+    ..strokeWidth = 12
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..style = PaintingStyle.stroke
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
+
+  static final Paint _eraseBrush = Paint()..style = PaintingStyle.fill;
+  static final Paint _eraseBorder = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2;
+
+  static final Paint _tipGlow = Paint()
+    ..style = PaintingStyle.fill
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
+
+  static final Paint _tipCore = Paint()..style = PaintingStyle.fill;
+
+  static final Paint _bonePaint = Paint()
+    ..strokeWidth = 2.4
+    ..strokeCap = StrokeCap.round
+    ..style = PaintingStyle.stroke;
+
+  static final Paint _jointPaint = Paint()..style = PaintingStyle.fill;
+
+  static final Paint _transformGlow = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9);
+
+  static final Paint _sparkGlow = Paint()
+    ..style = PaintingStyle.fill
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+
+  static final Paint _sparkCore = Paint()..style = PaintingStyle.fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawCompletedShapes(canvas);
+    _drawActiveStroke(canvas);
+    _drawDrawingParticles(canvas);
+
+    if (transformProgress > 0) {
+      _drawTransformGlow(canvas);
+      _drawTransformSparks(canvas);
+    }
+
+    if (eraseCenter != null) {
+      _drawEraseBrush(canvas);
+    }
+
+    if (landmarks.length == 21) {
+      _drawHandSkeleton(canvas);
+      if (gestureMode == _GestureMode.drawing) {
+        _drawFingertipCursor(canvas);
+      }
+    }
+  }
+
+  void _renderPath(Canvas canvas, List<Offset?> points, Paint paint) {
+    final path = Path();
+    bool lifted = true;
+    for (final point in points) {
+      if (point == null) {
+        lifted = true;
+        continue;
+      }
+      if (lifted) {
+        path.moveTo(point.dx, point.dy);
+        lifted = false;
+      } else {
+        path.lineTo(point.dx, point.dy);
+      }
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  void _drawCompletedShapes(Canvas canvas) {
+    for (final shape in shapes) {
+      canvas.save();
+      canvas.translate(shape.offset.dx, shape.offset.dy);
+
+      if (shape == selectedShape) {
+        _renderPath(canvas, shape.points, _selectionPaint);
+      }
+
+      _strokeCore.color = shape.color.strokeColor;
+      _strokeGlow.color = shape.color.glowColor;
+      _renderPath(canvas, shape.points, _strokeGlow);
+      _renderPath(canvas, shape.points, _strokeCore);
+      canvas.restore();
+    }
+  }
+
+  void _drawActiveStroke(Canvas canvas) {
+    if (activeStroke.isEmpty) return;
+    _strokeCore.color = drawColor.strokeColor;
+    _strokeGlow.color = drawColor.glowColor;
+    _renderPath(canvas, activeStroke, _strokeGlow);
+    _renderPath(canvas, activeStroke, _strokeCore);
+  }
+
+  void _drawDrawingParticles(Canvas canvas) {
+    if (drawParticles.isEmpty) return;
+
+    for (final particle in drawParticles) {
+      final t = (particle.age / particle.lifetime).clamp(0.0, 1.0);
+      final opacity = (1 - t) * 0.95;
+      final radius = particle.size * (1 - t * 0.3);
+
+      _sparkGlow.color = particle.color.withOpacity(opacity * 0.32);
+      _sparkCore.color = particle.color.withOpacity(opacity);
+      canvas.drawCircle(particle.position, radius * 2.5, _sparkGlow);
+      canvas.drawCircle(particle.position, radius, _sparkCore);
+    }
+  }
+
+  void _drawTransformGlow(Canvas canvas) {
+    final pulse = 0.5 + 0.5 * sin(transformProgress * pi * 6);
+    _transformGlow
+      ..strokeWidth = 7 + pulse * 3
+      ..color = const Color(0xFFBFA8FF).withOpacity(0.12 + 0.28 * pulse);
+
+    for (final shape in shapes) {
+      canvas.save();
+      canvas.translate(shape.offset.dx, shape.offset.dy);
+      _renderPath(canvas, shape.points, _transformGlow);
+      canvas.restore();
+    }
+
+    if (activeStroke.isNotEmpty) {
+      _renderPath(canvas, activeStroke, _transformGlow);
+    }
+  }
+
+  void _drawTransformSparks(Canvas canvas) {
+    final appear = ((transformProgress - 0.20) / 0.72).clamp(0.0, 1.0);
+    if (appear <= 0 || transformSparks.isEmpty) return;
+
+    for (final spark in transformSparks) {
+      final localPulse =
+          0.5 + 0.5 * sin((transformProgress + spark.seed) * pi * 8);
+      final opacity = appear * (0.25 + 0.75 * localPulse);
+      final radius = spark.size * (0.85 + 0.55 * localPulse);
+      final position = spark.anchor + spark.drift * appear;
+
+      _sparkGlow.color = spark.color.withOpacity(opacity * 0.40);
+      _sparkCore.color = Colors.white.withOpacity(opacity);
+
+      canvas.drawCircle(position, radius * 2.5, _sparkGlow);
+      canvas.drawCircle(position, radius, _sparkCore);
+    }
+  }
+
+  void _drawEraseBrush(Canvas canvas) {
+    final center = eraseCenter!;
+    _eraseBrush.color = const Color(0xFF6A4DB8).withOpacity(0.12);
+    _eraseBorder.color = const Color(0xFF6A4DB8).withOpacity(0.52);
+    canvas.drawCircle(center, eraseRadius, _eraseBrush);
+    canvas.drawCircle(center, eraseRadius, _eraseBorder);
+  }
+
+  void _drawFingertipCursor(Canvas canvas) {
+    final tip = landmarks[8];
+    _tipGlow.color = const Color(0xFF8F7DFF).withOpacity(0.28);
+    _tipCore.color = const Color(0xFF7A63D8).withOpacity(0.92);
+
+    canvas.drawCircle(tip, 16, _tipGlow);
+    canvas.drawCircle(tip, 8, _tipCore);
+    canvas.drawCircle(tip, 2.8, Paint()..color = Colors.white.withOpacity(0.9));
+  }
+
+  void _drawHandSkeleton(Canvas canvas) {
+    _bonePaint.color = const Color(0xFFA892FF).withOpacity(0.70);
+    _jointPaint.color = const Color(0xFFC1B0FF).withOpacity(0.85);
+
+    for (final connection in _connections) {
+      canvas.drawLine(
+        landmarks[connection[0]],
+        landmarks[connection[1]],
+        _bonePaint,
+      );
+    }
+
+    for (int i = 0; i < landmarks.length; i++) {
+      if (i == 8) continue;
+      canvas.drawCircle(landmarks[i], 3.3, _jointPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SketchCanvasPainter oldDelegate) => true;
+}
+
+class _BubbleIconButton extends StatefulWidget {
+  const _BubbleIconButton({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  State<_BubbleIconButton> createState() => _BubbleIconButtonState();
+}
+
+class _BubbleIconButtonState extends State<_BubbleIconButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) {
+        setState(() => _pressed = false);
+        widget.onTap();
+      },
+      onTapCancel: () => setState(() => _pressed = false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.92 : 1,
+        duration: _pressed
+            ? const Duration(milliseconds: 80)
+            : const Duration(milliseconds: 260),
+        curve: _pressed ? Curves.easeIn : Curves.easeOutBack,
+        child: Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF5B43A5), Color(0xFF4A348E)],
+            ),
+            border: Border.all(
+              color: _PortalTokens.cyanSoft.withOpacity(0.55),
+              width: 1.2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _PortalTokens.cyanGlow.withOpacity(0.36),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Icon(widget.icon, color: _PortalTokens.cyanSoft, size: 22),
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolBubbleButton extends StatefulWidget {
+  const _ToolBubbleButton({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_ToolBubbleButton> createState() => _ToolBubbleButtonState();
+}
+
+class _ToolBubbleButtonState extends State<_ToolBubbleButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final highlight = widget.selected;
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) {
+        setState(() => _pressed = false);
+        widget.onTap();
+      },
+      onTapCancel: () => setState(() => _pressed = false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.96 : 1,
+        duration: _pressed
+            ? const Duration(milliseconds: 80)
+            : const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: highlight
+                  ? const [Color(0xFF7E5AE4), Color(0xFF6747CA)]
+                  : const [Color(0xFF503C8D), Color(0xFF3C2D72)],
+            ),
+            border: Border.all(
+              color: (highlight ? _PortalTokens.cyanSoft : Colors.white)
+                  .withOpacity(highlight ? 0.54 : 0.18),
+              width: 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color:
+                    (highlight
+                            ? _PortalTokens.cyanGlow
+                            : const Color(0xFF1E1638))
+                        .withOpacity(0.45),
+                blurRadius: 14,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(widget.icon, color: Colors.white, size: 19),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ColorBubbleButton extends StatefulWidget {
+  const _ColorBubbleButton({
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _DrawColor color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_ColorBubbleButton> createState() => _ColorBubbleButtonState();
+}
+
+class _ColorBubbleButtonState extends State<_ColorBubbleButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) {
+        setState(() => _pressed = false);
+        widget.onTap();
+      },
+      onTapCancel: () => setState(() => _pressed = false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.9 : 1,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          width: widget.selected ? 42 : 34,
+          height: widget.selected ? 42 : 34,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: widget.color.bubbleColor,
+            border: Border.all(
+              color: widget.selected ? Colors.white : Colors.transparent,
+              width: 2.4,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: widget.color.strokeColor.withOpacity(0.65),
+                blurRadius: widget.selected ? 14 : 8,
+                spreadRadius: widget.selected ? 2 : 0,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MagicActionStripButton extends StatefulWidget {
+  const _MagicActionStripButton({
+    required this.enabled,
+    required this.pulse,
+    required this.onTap,
+  });
+
+  final bool enabled;
+  final Animation<double> pulse;
+  final VoidCallback? onTap;
+
+  @override
+  State<_MagicActionStripButton> createState() =>
+      _MagicActionStripButtonState();
+}
+
+class _MagicActionStripButtonState extends State<_MagicActionStripButton>
+    with SingleTickerProviderStateMixin {
+  bool _pressed = false;
+  late final AnimationController _burstCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _burstCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+  }
+
+  @override
+  void dispose() {
+    _burstCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canTap = widget.enabled && widget.onTap != null;
+
+    return AnimatedBuilder(
+      animation: widget.pulse,
+      builder: (context, child) {
+        final pulse = canTap
+            ? 1 + 0.012 * sin(widget.pulse.value * 2 * pi)
+            : 1.0;
+        return Transform.scale(scale: pulse, child: child);
+      },
+      child: GestureDetector(
+        onTapDown: canTap ? (_) => setState(() => _pressed = true) : null,
+        onTapUp: canTap
+            ? (_) {
+                setState(() => _pressed = false);
+                _burstCtrl.forward(from: 0);
+                widget.onTap?.call();
+              }
+            : null,
+        onTapCancel: canTap ? () => setState(() => _pressed = false) : null,
+        child: AnimatedScale(
+          scale: _pressed ? 0.97 : 1,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          child: Opacity(
+            opacity: canTap ? 1 : 0.55,
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _burstCtrl,
+                      builder: (context, _) {
+                        return CustomPaint(
+                          painter: _ActionBurstPainter(
+                            progress: _burstCtrl.value,
+                            active: canTap,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                Container(
+                  height: 54,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFFA88BFF),
+                        AppTheme.gradientEnd,
+                        AppTheme.gradientStart,
+                      ],
+                    ),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.58),
+                      width: 1,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: _PortalTokens.goldSpark.withOpacity(0.34),
+                        blurRadius: 16,
+                        spreadRadius: 1,
+                        offset: const Offset(0, 5),
+                      ),
+                      BoxShadow(
+                        color: _PortalTokens.cyanGlow.withOpacity(0.32),
+                        blurRadius: 20,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.auto_awesome_rounded,
+                        color: Colors.white,
+                        size: 17,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Bring To Life',
+                        style: GoogleFonts.nunito(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionBurstPainter extends CustomPainter {
+  _ActionBurstPainter({required this.progress, required this.active});
+  final double progress;
+  final bool active;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!active || progress <= 0) return;
+
+    final t = Curves.easeOutCubic.transform(progress);
+    final center = Offset(size.width / 2, size.height / 2);
+
+    final glow = Paint()
+      ..style = PaintingStyle.fill
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9)
+      ..color = _PortalTokens.cyanGlow.withOpacity((1 - t) * 0.10);
+
+    canvas.drawCircle(center, 18 + t * 22, glow);
+
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2 - (t * 1.2)
+      ..color = _PortalTokens.goldSpark.withOpacity((1 - t) * 0.48);
+
+    final ring2 = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8 - (t * 1.0)
+      ..color = _PortalTokens.cyanSoft.withOpacity((1 - t) * 0.42);
+
+    canvas.drawCircle(center, 14 + t * 26, ring);
+    canvas.drawCircle(center, 10 + t * 20, ring2);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ActionBurstPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.active != active;
+  }
+}
+
+class _MagicActionButton extends StatefulWidget {
+  const _MagicActionButton({
+    required this.label,
+    required this.subtitle,
+    required this.enabled,
+    required this.pulse,
+    required this.onTap,
+  });
+
+  final String label;
+  final String subtitle;
+  final bool enabled;
+  final Animation<double> pulse;
+  final VoidCallback? onTap;
+
+  @override
+  State<_MagicActionButton> createState() => _MagicActionButtonState();
+}
+
+class _MagicActionButtonState extends State<_MagicActionButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final canTap = widget.enabled && widget.onTap != null;
+
+    return AnimatedBuilder(
+      animation: widget.pulse,
+      builder: (context, child) {
+        final pulse = canTap
+            ? 1 + 0.018 * sin(widget.pulse.value * 2 * pi)
+            : 1.0;
+        return Transform.scale(scale: pulse, child: child);
+      },
+      child: GestureDetector(
+        onTapDown: canTap ? (_) => setState(() => _pressed = true) : null,
+        onTapUp: canTap
+            ? (_) {
+                setState(() => _pressed = false);
+                widget.onTap?.call();
+              }
+            : null,
+        onTapCancel: canTap ? () => setState(() => _pressed = false) : null,
+        child: AnimatedScale(
+          scale: _pressed ? 0.97 : 1,
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOut,
+          child: Opacity(
+            opacity: canTap ? 1 : 0.55,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(28),
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFFB39EFF),
+                    AppTheme.gradientEnd,
+                    AppTheme.gradientStart,
+                  ],
+                ),
+                border: Border.all(
+                  color: Colors.white.withOpacity(0.50),
+                  width: 1.1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFFA88BFF).withOpacity(0.52),
+                    blurRadius: 26,
+                    spreadRadius: 1,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.auto_awesome, color: Colors.white, size: 18),
+                      SizedBox(width: 6),
+                      Icon(Icons.auto_awesome, color: Colors.white, size: 18),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    widget.label,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.subtitle,
+                    style: TextStyle(
+                      color: Colors.white.withOpacity(0.92),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HandMagicHint extends StatelessWidget {
+  const _HandMagicHint({required this.progress});
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final bob = sin(progress * 2 * pi) * 5;
+    final pulse = 0.55 + 0.45 * sin(progress * 2 * pi);
+
+    return Center(
+      child: Transform.translate(
+        offset: Offset(0, bob),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 150,
+              height: 150,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(
+                    width: 118 + pulse * 12,
+                    height: 118 + pulse * 12,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0xFF8A6EEA).withOpacity(0.55),
+                        width: 2.2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFFB89CFF).withOpacity(0.32),
+                          blurRadius: 26,
+                          spreadRadius: 2,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    width: 80,
+                    height: 80,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFFE9E0FF).withOpacity(0.72),
+                    ),
+                    child: const Icon(
+                      Icons.front_hand_rounded,
+                      color: Color(0xFF6D4CC6),
+                      size: 42,
+                    ),
+                  ),
+                  ...List.generate(8, (index) {
+                    final angle = (index / 8) * 2 * pi + progress * 2 * pi;
+                    final radius = 58 + 6 * sin(progress * 2 * pi + index);
+                    final dx = cos(angle) * radius;
+                    final dy = sin(angle) * radius;
+                    final dotPulse =
+                        0.35 +
+                        0.65 * ((sin(progress * 2 * pi + index) + 1) / 2);
+                    return Positioned(
+                      left: 75 + dx,
+                      top: 75 + dy,
+                      child: Container(
+                        width: 5 + dotPulse * 2,
+                        height: 5 + dotPulse * 2,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.white.withOpacity(
+                            0.45 + dotPulse * 0.35,
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'High five me!',
+              style: TextStyle(
+                color: Color(0xFF6D4CC6),
+                fontSize: 23,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Put your hand here to start the magic',
+              style: TextStyle(
+                color: const Color(0xFF7E67BF).withOpacity(0.85),
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MagicTransformationOverlay extends StatelessWidget {
+  const _MagicTransformationOverlay({
+    required this.progress,
+    required this.canvasRect,
+  });
+
+  final double progress;
+  final Rect? canvasRect;
+
+  @override
+  Widget build(BuildContext context) {
+    final darkOpacity =
+        Curves.easeOut.transform((progress / 0.24).clamp(0.0, 1.0)) * 0.64;
+    final pulse = 0.5 + 0.5 * sin(progress * pi * 7);
+
+    double? beamTop;
+    if (canvasRect != null && progress > 0.20 && progress < 0.85) {
+      final t = ((progress - 0.20) / 0.65).clamp(0.0, 1.0);
+      beamTop = canvasRect!.top + canvasRect!.height * t - 18;
+    }
+
+    return Stack(
+      children: [
+        Container(color: Colors.black.withOpacity(darkOpacity)),
+        if (canvasRect != null)
+          Positioned.fromRect(
+            rect: canvasRect!.inflate(10),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(36),
+                border: Border.all(
+                  color: const Color(
+                    0xFFCDBDFF,
+                  ).withOpacity(0.20 + 0.50 * pulse),
+                  width: 2.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(
+                      0xFFCDBDFF,
+                    ).withOpacity(0.35 + 0.25 * pulse),
+                    blurRadius: 34,
+                    spreadRadius: 8,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (canvasRect != null && beamTop != null)
+          Positioned(
+            left: canvasRect!.left,
+            width: canvasRect!.width,
+            top: beamTop,
+            child: Container(
+              height: 36,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.white.withOpacity(0),
+                    const Color(0xFFD2C6FF).withOpacity(0.75),
+                    Colors.white.withOpacity(0),
+                  ],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFFD2C6FF).withOpacity(0.30),
+                    blurRadius: 20,
+                    spreadRadius: 4,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        Positioned(
+          bottom: 110,
+          left: 0,
+          right: 0,
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A184D).withOpacity(0.82),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: Colors.white.withOpacity(0.35),
+                  width: 1,
+                ),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.auto_awesome_rounded,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                  SizedBox(width: 8),
+                  Text(
+                    'Brewing your magic creature...',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _BeforeAfterRevealScreen extends StatefulWidget {
+  const _BeforeAfterRevealScreen({
+    required this.snapshot,
+    required this.prompt,
+  });
+
+  final _DrawingSnapshot snapshot;
+  final String? prompt;
+
+  @override
+  State<_BeforeAfterRevealScreen> createState() =>
+      _BeforeAfterRevealScreenState();
+}
+
+class _BeforeAfterRevealScreenState extends State<_BeforeAfterRevealScreen>
+    with TickerProviderStateMixin {
+  late final AnimationController _bgCtrl;
+  late final AnimationController _revealCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _bgCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 6),
+    )..repeat();
+
+    _revealCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1300),
+    )..forward();
+  }
+
+  @override
+  void dispose() {
+    _bgCtrl.dispose();
+    _revealCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Stack(
+        children: [
+          _MagicBackground(starAnim: _bgCtrl),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      _BubbleIconButton(
+                        icon: Icons.arrow_back_ios_new_rounded,
+                        onTap: () => Navigator.of(context).pop(),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(26),
+                            gradient: const LinearGradient(
+                              colors: [
+                                AppTheme.gradientStart,
+                                AppTheme.gradientEnd,
+                              ],
+                            ),
+                            border: Border.all(
+                              color: Colors.white.withOpacity(0.35),
+                              width: 1,
+                            ),
+                          ),
+                          child: const Center(
+                            child: Text(
+                              'Your Drawing Came Alive',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Expanded(
+                    child: AnimatedBuilder(
+                      animation: _revealCtrl,
+                      builder: (context, _) {
+                        final progress = Curves.easeOutCubic.transform(
+                          _revealCtrl.value,
+                        );
+                        final slide = (1 - progress) * 24;
+
+                        return SingleChildScrollView(
+                          child: Transform.translate(
+                            offset: Offset(0, slide),
+                            child: Opacity(
+                              opacity: progress,
+                              child: Column(
+                                children: [
+                                  _PreviewCard(
+                                    title: 'Your Drawing',
+                                    subtitle:
+                                        widget.prompt ?? 'Original sketch',
+                                    shapes: widget.snapshot.shapes,
+                                    magical: false,
+                                    progress: progress,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Container(
+                                    width: 52,
+                                    height: 52,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: const Color(
+                                        0xFF7A58DD,
+                                      ).withOpacity(0.9),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: const Color(
+                                            0xFFAA91FF,
+                                          ).withOpacity(0.45),
+                                          blurRadius: 18,
+                                          spreadRadius: 2,
+                                        ),
+                                      ],
+                                    ),
+                                    child: const Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      color: Colors.white,
+                                      size: 34,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _PreviewCard(
+                                    title: 'AI Result',
+                                    subtitle: 'Magic version',
+                                    shapes: widget.snapshot.shapes,
+                                    magical: true,
+                                    progress: progress,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _MagicActionButton(
+                    label: 'Keep Creating',
+                    subtitle: 'Draw another magical idea',
+                    enabled: true,
+                    pulse: _bgCtrl,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PreviewCard extends StatelessWidget {
+  const _PreviewCard({
+    required this.title,
+    required this.subtitle,
+    required this.shapes,
+    required this.magical,
+    required this.progress,
+  });
+
+  final String title;
+  final String subtitle;
+  final List<_DrawableShape> shapes;
+  final bool magical;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: magical
+              ? [
+                  AppTheme.gradientEnd.withOpacity(0.95),
+                  AppTheme.gradientStart.withOpacity(0.95),
+                ]
+              : [
+                  const Color(0xFF3D2A70).withOpacity(0.90),
+                  const Color(0xFF281C50).withOpacity(0.90),
+                ],
+        ),
+        border: Border.all(color: Colors.white.withOpacity(0.24), width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            subtitle,
+            style: TextStyle(
+              color: Colors.white.withOpacity(0.84),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 10),
+          AspectRatio(
+            aspectRatio: 1.22,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xFFFFFFFF), Color(0xFFF3EEFF)],
+                ),
+                border: Border.all(color: const Color(0xFFDED3FF), width: 1),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: CustomPaint(
+                  painter: _PreviewSketchPainter(
+                    shapes: shapes,
+                    magical: magical,
+                    progress: progress,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PreviewSketchPainter extends CustomPainter {
+  _PreviewSketchPainter({
+    required this.shapes,
+    required this.magical,
+    required this.progress,
+  });
+
+  final List<_DrawableShape> shapes;
+  final bool magical;
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final allPoints = <Offset>[];
+    for (final shape in shapes) {
+      for (final point in shape.points) {
+        if (point != null) {
+          allPoints.add(point + shape.offset);
+        }
+      }
+    }
+    if (allPoints.isEmpty) return;
+
+    double minX = allPoints.first.dx;
+    double minY = allPoints.first.dy;
+    double maxX = allPoints.first.dx;
+    double maxY = allPoints.first.dy;
+
+    for (final point in allPoints) {
+      if (point.dx < minX) minX = point.dx;
+      if (point.dy < minY) minY = point.dy;
+      if (point.dx > maxX) maxX = point.dx;
+      if (point.dy > maxY) maxY = point.dy;
+    }
+
+    final bounds = Rect.fromLTRB(minX, minY, maxX, maxY);
+    final safeBounds = Rect.fromLTWH(
+      bounds.left,
+      bounds.top,
+      bounds.width < 1 ? 1 : bounds.width,
+      bounds.height < 1 ? 1 : bounds.height,
+    );
+
+    const padding = 18.0;
+    final target = Rect.fromLTWH(
+      padding,
+      padding,
+      size.width - padding * 2,
+      size.height - padding * 2,
+    );
+
+    final scale = min(
+      target.width / safeBounds.width,
+      target.height / safeBounds.height,
+    );
+
+    final drawWidth = safeBounds.width * scale;
+    final drawHeight = safeBounds.height * scale;
+    final shiftX =
+        target.left + (target.width - drawWidth) / 2 - safeBounds.left * scale;
+    final shiftY =
+        target.top + (target.height - drawHeight) / 2 - safeBounds.top * scale;
+
+    final core = Paint()
+      ..strokeWidth = magical ? 4.6 : 4.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final glow = Paint()
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
+
+    final pulse = 0.5 + 0.5 * sin(progress * 2 * pi);
+
+    for (final shape in shapes) {
+      final path = Path();
+      bool lifted = true;
+      for (final rawPoint in shape.points) {
+        if (rawPoint == null) {
+          lifted = true;
+          continue;
+        }
+
+        final world = rawPoint + shape.offset;
+        final point = Offset(
+          world.dx * scale + shiftX,
+          world.dy * scale + shiftY,
+        );
+
+        if (lifted) {
+          path.moveTo(point.dx, point.dy);
+          lifted = false;
+        } else {
+          path.lineTo(point.dx, point.dy);
+        }
+      }
+
+      if (magical) {
+        glow
+          ..strokeWidth = 9 + pulse * 3
+          ..color = shape.color.strokeColor.withOpacity(0.18 + pulse * 0.22);
+        canvas.drawPath(path, glow);
+      }
+
+      core.color = magical
+          ? Color.lerp(
+              shape.color.strokeColor,
+              Colors.white,
+              0.22 + pulse * 0.15,
+            )!
+          : shape.color.strokeColor;
+      canvas.drawPath(path, core);
+    }
+
+    if (magical) {
+      final sparklePaint = Paint()..style = PaintingStyle.fill;
+      const sparkles = [
+        Offset(0.12, 0.18),
+        Offset(0.28, 0.12),
+        Offset(0.85, 0.22),
+        Offset(0.74, 0.76),
+        Offset(0.18, 0.82),
+        Offset(0.90, 0.58),
+      ];
+
+      for (int i = 0; i < sparkles.length; i++) {
+        final anchor = sparkles[i];
+        final localPulse = 0.5 + 0.5 * sin((progress + i * 0.13) * pi * 2);
+        final opacity = 0.25 + 0.45 * localPulse;
+        final radius = 1.4 + 1.8 * localPulse;
+
+        sparklePaint.color = Colors.white.withOpacity(opacity);
+        canvas.drawCircle(
+          Offset(anchor.dx * size.width, anchor.dy * size.height),
+          radius,
+          sparklePaint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PreviewSketchPainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.magical != magical ||
+        oldDelegate.shapes != shapes;
+  }
+}
