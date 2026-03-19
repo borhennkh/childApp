@@ -5,6 +5,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../core/theme/app_theme.dart';
 
@@ -119,6 +120,10 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   static const int _drawExitBufferFrames = 3;
   static const int _eraseExitBufferFrames = 3;
 
+  // Input mode state
+  InputMode _currentInputMode = InputMode.hand;
+  DateTime? _lastTouchTime;
+
   // Dominance check: index strength must exceed each other finger by at least
   // this fraction of handScale. Small enough to be forgiving, large enough to
   // prevent accidental multi-finger drawing.
@@ -153,6 +158,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   @override
   void initState() {
     super.initState();
+    WakelockPlus.enable();
+    
     _starCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 6),
@@ -173,6 +180,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   @override
   void dispose() {
+    WakelockPlus.disable();
     _starCtrl.dispose();
     _ctaPulseCtrl.dispose();
     _transformCtrl.dispose();
@@ -191,6 +199,18 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
     _coordSub = _coordChannel.receiveBroadcastStream().listen((event) {
       if (!mounted) return;
+
+      if (_currentInputMode == InputMode.touch) {
+        if (_lastTouchTime != null &&
+            DateTime.now().difference(_lastTouchTime!).inMilliseconds > 1500) {
+          setState(() {
+            _currentInputMode = InputMode.hand;
+          });
+        } else {
+          // Still in touch mode lock-out. Drop camera frame to prevent clearing touch strokes.
+          return;
+        }
+      }
 
       final map = Map<String, dynamic>.from(event as Map);
       final rawList = (map['landmarks'] as List?) ?? const [];
@@ -369,70 +389,71 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
         // ╔══════════════════════════════════════════════════════════════════════╗
         // ║ PRIORITY ORDER:                                                      ║
+        // ║  0. TOUCH MODE  ← evaluated first, overrides hand if active         ║
         // ║  1. COLOR MODE  ← evaluated first, owns entire frame when active    ║
         // ║  2. PINCH/MOVE  ← only runs when color mode is inactive             ║
         // ║  3. ERASE/DRAW  ← only runs when above are both inactive            ║
         // ╚══════════════════════════════════════════════════════════════════════╝
 
-        // ── 1. COLOR MODE ────────────────────────────────────────────────────
-        // Uses raw strengths (no hysteresis). Runs before anything else so
-        // nothing can overwrite _isColorMode from underneath it.
-        _updateColorMode(
-          indexStrength: indexStrength,
-          middleStrength: middleStrength,
-          ringStrength: ringStrength,
-          pinkyStrength: pinkyStrength,
-        );
-
-        if (_isColorMode) {
-          // Color mode owns this frame. Hard-stop draw; skip pinch entirely.
-          if (_isDrawing) _commitActiveStroke();
-          _isDrawing = false;
-          _invalidFrameCount = 0;
-          _eraseCenter = null;
-          _eraseRadius = 0;
-          // Keep _wasPinchActive = true so _updateMoveState won't see a
-          // false rising edge when color mode eventually exits.
-          _wasPinchActive = true;
-          return; // ← nothing else runs this frame
-        }
-
-        // ── 2. PINCH / MOVE ──────────────────────────────────────────────────
-        _updatePinchState(pinchClosed: pinchClosed, pinchOpen: pinchOpen);
-        _updateMoveState(landmarks: localLandmarks, handScale: handScale);
-
-        if (_pinchActive) {
-          if (_isDrawing) _commitActiveStroke();
-          _isDrawing = false;
-          _invalidFrameCount = 0;
-          _eraseCenter = null;
-          _eraseRadius = 0;
-          _wasPinchActive = true;
-          return;
-        }
-
-        _wasPinchActive = false;
-
-        // ── 3. ERASE / DRAW ──────────────────────────────────────────────────
-        _updateEraseState(eraseCondition: eraseCondition);
-
-        if (_isErasing) {
-          _eraseCenter = palmCenter;
-          _eraseRadius = handScale * 0.8;
-          _applyErase(_eraseCenter!, _eraseRadius);
-          _updateDrawState(
-            drawCondition: false,
-            hardInvalidCondition: false,
+        if (_currentInputMode == InputMode.hand) {
+          // ── 1. COLOR MODE ────────────────────────────────────────────────────
+          // Uses raw strengths (no hysteresis). Runs before anything else so
+          // nothing can overwrite _isColorMode from underneath it.
+          _updateColorMode(
+            indexStrength: indexStrength,
+            middleStrength: middleStrength,
+            ringStrength: ringStrength,
+            pinkyStrength: pinkyStrength,
           );
-        } else {
-          _eraseCenter = null;
-          _eraseRadius = 0;
-          _updateDrawState(
-            drawCondition: drawCondition,
-            hardInvalidCondition: hardInvalidCondition,
-          );
-          if (_isDrawing) {
-            _appendStrokePoint(localLandmarks[8], handScale);
+
+          if (_isColorMode) {
+            // Color mode owns this frame. Hard-stop draw; skip pinch entirely.
+            if (_isDrawing) _commitActiveStroke();
+            _isDrawing = false;
+            _invalidFrameCount = 0;
+            _eraseCenter = null;
+            _eraseRadius = 0;
+            // Keep _wasPinchActive = true so _updateMoveState won't see a
+            // false rising edge when color mode eventually exits.
+            _wasPinchActive = true;
+          } else {
+            // ── 2. PINCH / MOVE ──────────────────────────────────────────────────
+            _updatePinchState(pinchClosed: pinchClosed, pinchOpen: pinchOpen);
+            _updateMoveState(landmarks: localLandmarks, handScale: handScale);
+
+            if (_pinchActive) {
+              if (_isDrawing) _commitActiveStroke();
+              _isDrawing = false;
+              _invalidFrameCount = 0;
+              _eraseCenter = null;
+              _eraseRadius = 0;
+              _wasPinchActive = true;
+            } else {
+              _wasPinchActive = false;
+
+              // ── 3. ERASE / DRAW ──────────────────────────────────────────────────
+              _updateEraseState(eraseCondition: eraseCondition);
+
+              if (_isErasing) {
+                _eraseCenter = palmCenter;
+                _eraseRadius = handScale * 0.8;
+                _applyErase(_eraseCenter!, _eraseRadius);
+                _updateDrawState(
+                  drawCondition: false,
+                  hardInvalidCondition: false,
+                );
+              } else {
+                _eraseCenter = null;
+                _eraseRadius = 0;
+                _updateDrawState(
+                  drawCondition: drawCondition,
+                  hardInvalidCondition: hardInvalidCondition,
+                );
+                if (_isDrawing) {
+                  _appendStrokePoint(localLandmarks[8], handScale);
+                }
+              }
+            }
           }
         }
       });
@@ -995,14 +1016,70 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   }
 
   void _onTouchStart(Offset position) {
-    // Intentionally empty while gesture/drawing logic is rebuilt.
+    debugPrint("TOUCH START at $position");
+    setState(() {
+      _currentInputMode = InputMode.touch;
+      _lastTouchTime = DateTime.now();
+
+      // Clear out other hand-modes to not conflict
+      _invalidFrameCount = 0;
+      _isColorMode = false;
+      _pinchActive = false;
+      _moveShapeIndex = null;
+
+      if (_touchTool == _TouchTool.erase) {
+        _isErasing = true;
+        _isDrawing = false;
+        _eraseCenter = position;
+        _eraseRadius = 40.0;
+        _applyErase(position, _eraseRadius);
+      } else {
+        _isErasing = false;
+        _eraseCenter = null;
+        _eraseRadius = 0;
+        
+        if (_isDrawing && _activeStroke.isNotEmpty) {
+          _commitActiveStroke();
+        }
+        _isDrawing = true;
+        _activeStroke = [position];
+      }
+    });
   }
 
   void _onTouchUpdate(Offset position) {
-    // Intentionally empty while gesture/drawing logic is rebuilt.
+    debugPrint("TOUCH UPDATE at $position");
+    setState(() {
+      _currentInputMode = InputMode.touch;
+      _lastTouchTime = DateTime.now();
+
+      if (_touchTool == _TouchTool.erase) {
+        _isErasing = true;
+        _eraseCenter = position;
+        _eraseRadius = 40.0;
+        _applyErase(position, _eraseRadius);
+      } else if (_isDrawing) {
+        // Feed into existing shape drawing pipeline, 1.0 dummy scale handles well
+        _appendStrokePoint(position, 1.0);
+      }
+    });
   }
 
-  void _onTouchEnd() {}
+  void _onTouchEnd() {
+    debugPrint("TOUCH END");
+    setState(() {
+      if (_isErasing) {
+        _isErasing = false;
+        _eraseCenter = null;
+        _eraseRadius = 0;
+      }
+      if (_isDrawing) {
+        _commitActiveStroke();
+        _isDrawing = false;
+        _invalidFrameCount = 0;
+      }
+    });
+  }
 
   void _clearCanvas() {
     setState(() {
@@ -1028,6 +1105,10 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       _colorHoldFrames = 0;
       _colorTimeoutFrames = 0;
       _lastFingerCount = -1;
+      
+      // Input mode reset
+      _currentInputMode = InputMode.hand;
+      _lastTouchTime = null;
     });
   }
 
@@ -1222,9 +1303,14 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       padding: const EdgeInsets.all(6),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(28),
-        child: Stack(
-          children: [
-            Positioned.fill(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (details) => _onTouchStart(details.localPosition),
+          onPanUpdate: (details) => _onTouchUpdate(details.localPosition),
+          onPanEnd: (_) => _onTouchEnd(),
+          child: Stack(
+            children: [
+              Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
@@ -1291,40 +1377,33 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
               child: Container(
                 key: _canvasKey,
                 color: Colors.transparent,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onPanStart: (details) => _onTouchStart(details.localPosition),
-                  onPanUpdate: (details) =>
-                      _onTouchUpdate(details.localPosition),
-                  onPanEnd: (_) => _onTouchEnd(),
-                  child: AnimatedBuilder(
-                    animation: _transformCtrl,
-                    builder: (context, _) {
-                      return CustomPaint(
-                        painter: _SketchCanvasPainter(
-                          shapes: _shapes,
-                          activeStroke: _activeStroke,
-                          landmarks: _handLandmarks,
-                          selectedShape:
-                              _moveShapeIndex != null && _moveShapeIndex! < _shapes.length
-                                  ? _shapes[_moveShapeIndex!]
-                                  : null,
-                          drawColor: _activeDrawColor,
-                          gestureMode: _isErasing
-                              ? _GestureMode.erasing
-                              : _isDrawing
-                              ? _GestureMode.drawing
-                              : _GestureMode.idle,
-                          eraseCenter: _eraseCenter,
-                          eraseRadius: _eraseRadius,
-                          transformProgress: transformProgress,
-                          transformSparks: _transformSparks,
-                          drawParticles: const <_DrawingParticle>[],
-                        ),
-                        child: const SizedBox.expand(),
-                      );
-                    },
-                  ),
+                child: AnimatedBuilder(
+                  animation: _transformCtrl,
+                  builder: (context, _) {
+                    return CustomPaint(
+                      painter: _SketchCanvasPainter(
+                        shapes: _shapes,
+                        activeStroke: _activeStroke,
+                        landmarks: _handLandmarks,
+                        selectedShape:
+                            _moveShapeIndex != null && _moveShapeIndex! < _shapes.length
+                                ? _shapes[_moveShapeIndex!]
+                                : null,
+                        drawColor: _activeDrawColor,
+                        gestureMode: _isErasing
+                            ? _GestureMode.erasing
+                            : _isDrawing
+                            ? _GestureMode.drawing
+                            : _GestureMode.idle,
+                        eraseCenter: _eraseCenter,
+                        eraseRadius: _eraseRadius,
+                        transformProgress: transformProgress,
+                        transformSparks: _transformSparks,
+                        drawParticles: const <_DrawingParticle>[],
+                      ),
+                      child: const SizedBox.expand(),
+                    );
+                  },
                 ),
               ),
             ),
@@ -1358,7 +1437,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                 bottom: 14,
                 child: _buildFloatingPalette(),
               ),
-            if (_handLandmarks.isEmpty && !_isTransforming)
+            if (_handLandmarks.isEmpty && !_isTransforming && _lastTouchTime == null)
               Positioned.fill(
                 child: IgnorePointer(
                   child: AnimatedBuilder(
@@ -1371,6 +1450,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
               ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1842,6 +1922,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     );
   }
 }
+
+enum InputMode { hand, touch }
 
 enum _GestureMode { idle, drawing, moving, erasing, colorMode }
 
