@@ -33,25 +33,28 @@ class _PortalTokens {
   static const Color dockShadow = Color(0x88040A16);
 }
 
-enum _DrawColor { blue, green, yellow }
+enum _DrawColor { blue, green, yellow, red }
 
 extension _DrawColorX on _DrawColor {
   Color get strokeColor => const {
     _DrawColor.blue: Color(0xFF2196F3),
     _DrawColor.green: Color(0xFF4CAF50),
     _DrawColor.yellow: Color(0xFFFFEB3B),
+    _DrawColor.red: Color(0xFFF44336),
   }[this]!;
 
   Color get bubbleColor => const {
     _DrawColor.blue: Color(0xFF90CAF9),
     _DrawColor.green: Color(0xFFA5D6A7),
     _DrawColor.yellow: Color(0xFFFFF59D),
+    _DrawColor.red: Color(0xFFEF9A9A),
   }[this]!;
 
   String get label => const {
     _DrawColor.blue: 'Blue',
     _DrawColor.green: 'Green',
     _DrawColor.yellow: 'Yellow',
+    _DrawColor.red: 'Red',
   }[this]!;
 
   Color get glowColor => strokeColor.withOpacity(0.22);
@@ -72,18 +75,54 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   bool _isDrawing = false;
   int _invalidFrameCount = 0;
   bool _pinchActive = false;
+  bool _wasPinchActive = false;    // previous-frame pinch state (for edge detection)
   bool _isErasing = false;
   int _eraseInvalidFrameCount = 0;
   Offset? _eraseCenter;
   double _eraseRadius = 0;
 
-  static const double _fingerExtendRatio = 1.10;
+  // Move state
+  int? _moveShapeIndex;          // index of the currently grabbed shape
+  Offset? _lastPinchMidpoint;    // previous frame midpoint (for delta movement)
+  static const double _moveSelectRadiusFactor = 2.5; // fraction of handScale
+
+  // Color mode state
+  bool _isColorMode = false;
+  int _colorFistFrames = 0;    // frames fist has been held (entry trigger)
+  int _colorHoldFrames = 0;    // frames same finger count has been held (confirm)
+  int _colorTimeoutFrames = 0; // frames since last valid color gesture (auto-exit)
+  int _lastFingerCount = -1;   // finger count in previous frame
+  // Tuned for roughly 30fps camera feed
+  static const int _colorFistEnterFrames  = 20;  // ~660ms hold to enter/exit
+  static const int _colorConfirmFrames    = 20;  // ~660ms hold to confirm color
+  static const int _colorTimeoutMaxFrames = 75;  // ~2.5s idle → auto-exit
+
+  // Stroke smoothing state
+  Offset? _smoothedPoint;          // EMA-smoothed tip position
+  final List<Offset> _smoothBuf = []; // last N committed points for moving avg
+  static const int _smoothBufSize = 3;
+  static const double _smoothLerp = 0.35;
+
+  // Temporal hysteresis for index finger detection
+  // Keeps index marked as extended for up to N frames after detection drops.
+  int _indexStableFrames = 0;
+  static const int _indexHysteresisFrames = 3;
+
+  // Relaxed thresholds — prefer "slightly wrong but continuous" over
+  // "perfect but constantly breaking".
+  static const double _fingerExtendRatio = 1.05;     // was 1.10
+  static const double _indexExtendRatio  = 1.03;     // was 1.06
   static const double _thumbExtendRatio = 1.18;
   static const double _thumbExtendRatioForErase = 1.05;
   static const double _pinchClosedRatio = 0.45;
   static const double _pinchOpenRatio = 0.60;
-  static const int _drawExitBufferFrames = 5;
+  static const int _drawExitBufferFrames = 3;
   static const int _eraseExitBufferFrames = 3;
+
+  // Dominance check: index strength must exceed each other finger by at least
+  // this fraction of handScale. Small enough to be forgiving, large enough to
+  // prevent accidental multi-finger drawing.
+  static const double _dominanceMarginRatio = 0.08;
 
   static const double _strokeMovementRatio = 0.020;
   static const double _strokePointSpacingRatio = 0.08;
@@ -171,8 +210,19 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         setState(() {
           _handLandmarks = [];
           _pinchActive = false;
+          _wasPinchActive = false;
+          _moveShapeIndex = null;
+          _lastPinchMidpoint = null;
+          _isColorMode = false;
+          _colorFistFrames = 0;
+          _colorHoldFrames = 0;
+          _colorTimeoutFrames = 0;
+          _lastFingerCount = -1;
           _updateEraseState(eraseCondition: false);
-          _updateDrawState(drawCondition: false);
+          _updateDrawState(
+            drawCondition: false,
+            hardInvalidCondition: true,
+          );
           _eraseCenter = null;
           _eraseRadius = 0;
         });
@@ -188,38 +238,71 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
           pinchOpen: false,
           pinchActive: _pinchActive,
           drawCondition: false,
+          hardInvalidCondition: true,
+          indexDominant: false,
+          indexStrength: 0,
+          middleStrength: 0,
+          ringStrength: 0,
+          pinkyStrength: 0,
           isErasing: _isErasing,
+          extendedFingersCount: 0,
         );
         return;
       }
 
       final palmCenter = _palmCenter(localLandmarks);
-      final handScale = max((localLandmarks[5] - localLandmarks[17]).distance, 1.0);
+      final handScale = max(
+        (localLandmarks[5] - localLandmarks[17]).distance,
+        1.0,
+      );
 
-      final indexExtended = _isFingerExtended(
+      // ── Finger extension strengths (tip−palm minus pip−palm) ──────────────
+      // Positive = finger is reaching past its own PIP joint (extended).
+      // Negative or near-zero = curled. Works across hand angles because it
+      // measures each finger against itself, not against an absolute axis.
+      final indexStrength = _fingerStrength(
         localLandmarks,
         pipIndex: 6,
         tipIndex: 8,
         palmCenter: palmCenter,
       );
-      final middleExtended = _isFingerExtended(
+      final middleStrength = _fingerStrength(
         localLandmarks,
         pipIndex: 10,
         tipIndex: 12,
         palmCenter: palmCenter,
       );
-      final ringExtended = _isFingerExtended(
+      final ringStrength = _fingerStrength(
         localLandmarks,
         pipIndex: 14,
         tipIndex: 16,
         palmCenter: palmCenter,
       );
-      final pinkyExtended = _isFingerExtended(
+      final pinkyStrength = _fingerStrength(
         localLandmarks,
         pipIndex: 18,
         tipIndex: 20,
         palmCenter: palmCenter,
       );
+
+      // ── Legacy boolean flags (still used for thumb/erase/pinch logic) ─────
+      final indexRaw = indexStrength > 0; // positive strength = clearly extended
+      // Temporal hysteresis: keep index extended for up to N extra frames after
+      // raw detection drops, so brief noise doesn't break an active stroke.
+      bool indexExtended;
+      if (indexRaw) {
+        _indexStableFrames = _indexHysteresisFrames;
+        indexExtended = true;
+      } else if (_indexStableFrames > 0) {
+        _indexStableFrames--;
+        indexExtended = true;
+      } else {
+        indexExtended = false;
+      }
+
+      final middleExtended = middleStrength > 0;
+      final ringExtended   = ringStrength   > 0;
+      final pinkyExtended  = pinkyStrength  > 0;
       final thumbExtended = _isThumbExtended(
         localLandmarks,
         palmCenter: palmCenter,
@@ -229,19 +312,20 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         palmCenter: palmCenter,
       );
 
-      final pinchRatio = (localLandmarks[4] - localLandmarks[8]).distance / handScale;
+      // ── Index dominance ───────────────────────────────────────────────────
+      // The index must be stronger than every competing finger by a margin.
+      // Using a margin normalised to handScale keeps it resolution-independent.
+      final dominanceMargin = handScale * _dominanceMarginRatio;
+      final indexDominant =
+          indexStrength > middleStrength + dominanceMargin &&
+          indexStrength > ringStrength   + dominanceMargin &&
+          indexStrength > pinkyStrength  + dominanceMargin;
+
+      final pinchRatio =
+          (localLandmarks[4] - localLandmarks[8]).distance / handScale;
       final pinchClosed = pinchRatio < _pinchClosedRatio;
       final pinchOpen = pinchRatio > _pinchOpenRatio;
 
-      _updatePinchState(pinchClosed: pinchClosed, pinchOpen: pinchOpen);
-
-      final drawCondition =
-          indexExtended &&
-          !middleExtended &&
-          !ringExtended &&
-          !pinkyExtended &&
-          !pinchClosed &&
-          !thumbExtended;
 
       final eraseCondition =
           indexExtended &&
@@ -250,24 +334,111 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
           pinkyExtended &&
           thumbExtendedForErase;
 
+      final nonIndexExtendedCount =
+          (middleExtended ? 1 : 0) +
+          (ringExtended ? 1 : 0) +
+          (pinkyExtended ? 1 : 0) +
+          (thumbExtended ? 1 : 0);
+
+      // Start drawing: index must be dominant AND positive strength.
+      final drawStartCondition =
+          indexExtended && indexDominant && !pinchClosed;
+
+      // Continue drawing: dominant index OR up to 2 others slightly raised
+      // (tolerates natural hand relaxation mid-stroke).
+      final drawContinueCondition =
+          indexExtended &&
+          (indexDominant || nonIndexExtendedCount <= 2) &&
+          !pinchClosed &&
+          !eraseCondition;
+
+      final drawCondition = _isDrawing
+          ? drawContinueCondition
+          : drawStartCondition;
+
+      // Hard-stop only on unambiguous intent change.
+      final hardInvalidCondition = thumbExtended ||
+          pinchClosed ||
+          ((middleExtended ? 1 : 0) +
+                  (ringExtended ? 1 : 0) +
+                  (pinkyExtended ? 1 : 0)) >=
+              2; // require 2+ other fingers clearly up before hard-stopping
+
       setState(() {
         _handLandmarks = localLandmarks;
+
+        // ╔══════════════════════════════════════════════════════════════════════╗
+        // ║ PRIORITY ORDER:                                                      ║
+        // ║  1. COLOR MODE  ← evaluated first, owns entire frame when active    ║
+        // ║  2. PINCH/MOVE  ← only runs when color mode is inactive             ║
+        // ║  3. ERASE/DRAW  ← only runs when above are both inactive            ║
+        // ╚══════════════════════════════════════════════════════════════════════╝
+
+        // ── 1. COLOR MODE ────────────────────────────────────────────────────
+        // Uses raw strengths (no hysteresis). Runs before anything else so
+        // nothing can overwrite _isColorMode from underneath it.
+        _updateColorMode(
+          indexStrength: indexStrength,
+          middleStrength: middleStrength,
+          ringStrength: ringStrength,
+          pinkyStrength: pinkyStrength,
+        );
+
+        if (_isColorMode) {
+          // Color mode owns this frame. Hard-stop draw; skip pinch entirely.
+          if (_isDrawing) _commitActiveStroke();
+          _isDrawing = false;
+          _invalidFrameCount = 0;
+          _eraseCenter = null;
+          _eraseRadius = 0;
+          // Keep _wasPinchActive = true so _updateMoveState won't see a
+          // false rising edge when color mode eventually exits.
+          _wasPinchActive = true;
+          return; // ← nothing else runs this frame
+        }
+
+        // ── 2. PINCH / MOVE ──────────────────────────────────────────────────
+        _updatePinchState(pinchClosed: pinchClosed, pinchOpen: pinchOpen);
+        _updateMoveState(landmarks: localLandmarks, handScale: handScale);
+
+        if (_pinchActive) {
+          if (_isDrawing) _commitActiveStroke();
+          _isDrawing = false;
+          _invalidFrameCount = 0;
+          _eraseCenter = null;
+          _eraseRadius = 0;
+          _wasPinchActive = true;
+          return;
+        }
+
+        _wasPinchActive = false;
+
+        // ── 3. ERASE / DRAW ──────────────────────────────────────────────────
         _updateEraseState(eraseCondition: eraseCondition);
 
         if (_isErasing) {
           _eraseCenter = palmCenter;
           _eraseRadius = handScale * 0.8;
           _applyErase(_eraseCenter!, _eraseRadius);
-          _updateDrawState(drawCondition: false);
+          _updateDrawState(
+            drawCondition: false,
+            hardInvalidCondition: false,
+          );
         } else {
           _eraseCenter = null;
           _eraseRadius = 0;
-          _updateDrawState(drawCondition: drawCondition);
+          _updateDrawState(
+            drawCondition: drawCondition,
+            hardInvalidCondition: hardInvalidCondition,
+          );
           if (_isDrawing) {
             _appendStrokePoint(localLandmarks[8], handScale);
           }
         }
       });
+
+
+
 
       _logDrawFrame(
         indexExtended: indexExtended,
@@ -281,7 +452,18 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         pinchOpen: pinchOpen,
         pinchActive: _pinchActive,
         drawCondition: drawCondition,
+        hardInvalidCondition: hardInvalidCondition,
+        indexDominant: indexDominant,
+        indexStrength: indexStrength,
+        middleStrength: middleStrength,
+        ringStrength: ringStrength,
+        pinkyStrength: pinkyStrength,
         isErasing: _isErasing,
+        extendedFingersCount: (indexExtended ? 1 : 0) +
+            (middleExtended ? 1 : 0) +
+            (ringExtended ? 1 : 0) +
+            (pinkyExtended ? 1 : 0) +
+            (thumbExtended ? 1 : 0),
       );
     }, onError: (error) => debugPrint('Coordinate stream error: $error'));
   }
@@ -325,8 +507,18 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   Offset _palmCenter(List<Offset> landmarks) {
     return Offset(
-      (landmarks[0].dx + landmarks[5].dx + landmarks[9].dx + landmarks[13].dx + landmarks[17].dx) / 5,
-      (landmarks[0].dy + landmarks[5].dy + landmarks[9].dy + landmarks[13].dy + landmarks[17].dy) / 5,
+      (landmarks[0].dx +
+              landmarks[5].dx +
+              landmarks[9].dx +
+              landmarks[13].dx +
+              landmarks[17].dx) /
+          5,
+      (landmarks[0].dy +
+              landmarks[5].dy +
+              landmarks[9].dy +
+              landmarks[13].dy +
+              landmarks[17].dy) /
+          5,
     );
   }
 
@@ -335,10 +527,26 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     required int pipIndex,
     required int tipIndex,
     required Offset palmCenter,
+    double extendRatio = _fingerExtendRatio,
   }) {
     final tipDistance = (landmarks[tipIndex] - palmCenter).distance;
     final pipDistance = (landmarks[pipIndex] - palmCenter).distance;
-    return tipDistance > pipDistance * _fingerExtendRatio;
+    return tipDistance > pipDistance * extendRatio;
+  }
+
+  /// Raw extension strength: how far the tip reaches past its own PIP joint.
+  /// Positive  = finger is extended outward from the PIP.
+  /// Near-zero = finger is roughly at the PIP level (semi-curled).
+  /// Negative  = finger is fully curled (tip inside PIP radius).
+  double _fingerStrength(
+    List<Offset> landmarks, {
+    required int pipIndex,
+    required int tipIndex,
+    required Offset palmCenter,
+  }) {
+    final tipDistance = (landmarks[tipIndex] - palmCenter).distance;
+    final pipDistance = (landmarks[pipIndex] - palmCenter).distance;
+    return tipDistance - pipDistance;
   }
 
   bool _isThumbExtended(List<Offset> landmarks, {required Offset palmCenter}) {
@@ -356,10 +564,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     return thumbTipDistance > thumbIpDistance * _thumbExtendRatioForErase;
   }
 
-  void _updatePinchState({
-    required bool pinchClosed,
-    required bool pinchOpen,
-  }) {
+  void _updatePinchState({required bool pinchClosed, required bool pinchOpen}) {
     if (_pinchActive) {
       if (pinchOpen) {
         _pinchActive = false;
@@ -372,7 +577,19 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     }
   }
 
-  void _updateDrawState({required bool drawCondition}) {
+  void _updateDrawState({
+    required bool drawCondition,
+    required bool hardInvalidCondition,
+  }) {
+    if (hardInvalidCondition) {
+      if (_isDrawing) {
+        _commitActiveStroke();
+      }
+      _isDrawing = false;
+      _invalidFrameCount = 0;
+      return;
+    }
+
     if (drawCondition) {
       _isDrawing = true;
       _invalidFrameCount = 0;
@@ -408,17 +625,193 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     _eraseInvalidFrameCount = 0;
   }
 
-  void _appendStrokePoint(Offset point, double handScale) {
-    if (!_isInsideCanvas(point)) {
-      if (_activeStroke.isNotEmpty && _activeStroke.last != null) {
-        _activeStroke.add(null);
+  /// Called every frame from within setState to handle pinch-grab-move-drop.
+  ///
+  /// Design:
+  ///   • Selection happens exactly ONCE — on the rising edge of _pinchActive.
+  ///   • During active pinch the selection is locked (no re-selection).
+  ///   • Movement uses frame-to-frame delta so shapes never jump.
+  ///   • When pinch releases the state is wiped immediately.
+  void _updateMoveState({
+    required List<Offset> landmarks,
+    required double handScale,
+  }) {
+    final bool pinchJustStarted = _pinchActive && !_wasPinchActive;
+
+    // ── Pinch released ────────────────────────────────────────────────────────
+    if (!_pinchActive) {
+      _moveShapeIndex = null;
+      _lastPinchMidpoint = null;
+      return;
+    }
+
+    // ── Compute midpoint (thumb tip 4 + index tip 8) ─────────────────────────
+    final midpoint = (landmarks[4] + landmarks[8]) / 2;
+
+    // ── Rising edge: grab nearest shape once ─────────────────────────────────
+    if (pinchJustStarted) {
+      final selectRadius = handScale * _moveSelectRadiusFactor;
+      double bestDist = double.infinity;
+      int? bestIdx;
+
+      // Iterate in reverse so the most recently drawn shape wins ties.
+      for (int i = _shapes.length - 1; i >= 0; i--) {
+        final dist = (_shapes[i].center - midpoint).distance;
+        if (dist < selectRadius && dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+
+      _moveShapeIndex = bestIdx; // null → pinch in empty space, do nothing
+      _lastPinchMidpoint = midpoint; // seed the midpoint to avoid first-frame jump
+      return;
+    }
+
+    // ── Subsequent frames: apply delta to selected shape ──────────────────────
+    if (_moveShapeIndex != null && _lastPinchMidpoint != null) {
+      final delta = midpoint - _lastPinchMidpoint!;
+      _shapes[_moveShapeIndex!].offset += delta;
+    }
+    _lastPinchMidpoint = midpoint;
+  }
+
+  /// Color selection gesture handler.
+  ///
+  /// Entry  : hold a closed fist (~660 ms) while NOT erasing or pinching.
+  /// In mode: count extended non-thumb fingers → color; hold that count ~660 ms to confirm.
+  /// Exit   : show fist again for ~660 ms, OR no valid gesture for ~2.5 s.
+  ///
+  /// Uses RAW strength values (sign = extended) so the drawing-continuity
+  /// hysteresis on indexExtended does NOT interfere with fist detection.
+  void _updateColorMode({
+    required double indexStrength,
+    required double middleStrength,
+    required double ringStrength,
+    required double pinkyStrength,
+  }) {
+    // Derive clean booleans from the sign of the raw strength.
+    // A finger is "extended" only when its strength is clearly positive.
+    final idxOn = indexStrength > 0;
+    final midOn = middleStrength > 0;
+    final rngOn = ringStrength > 0;
+    final pkyOn = pinkyStrength > 0;
+    final isFist = !idxOn && !midOn && !rngOn && !pkyOn;
+
+    // ── Entry: not yet in color mode ─────────────────────────────────────────
+    if (!_isColorMode) {
+      // Do NOT enter if erasing or pinching (drawing is blocked once we're in).
+      if (_isErasing || _pinchActive) {
+        _colorFistFrames = 0;
+        return;
+      }
+
+      if (isFist) {
+        _colorFistFrames++;
+        debugPrint('COLOR_MODE fistFrames=$_colorFistFrames / $_colorFistEnterFrames');
+        if (_colorFistFrames >= _colorFistEnterFrames) {
+          _isColorMode = true;
+          _colorFistFrames = 0;
+          _colorHoldFrames = 0;
+          _colorTimeoutFrames = 0;
+          _lastFingerCount = -1;
+          debugPrint('COLOR_MODE entered');
+        }
+      } else {
+        _colorFistFrames = 0;
       }
       return;
     }
 
+    // ── In color mode ─────────────────────────────────────────────────────────
+    final fingerCount =
+        (idxOn ? 1 : 0) + (midOn ? 1 : 0) + (rngOn ? 1 : 0) + (pkyOn ? 1 : 0);
+
+    // Exit: fist held inside color mode
+    if (isFist) {
+      _colorHoldFrames = 0;
+      _colorTimeoutFrames++;
+      debugPrint('COLOR_MODE exitFistFrames=$_colorTimeoutFrames / $_colorFistEnterFrames');
+      if (_colorTimeoutFrames >= _colorFistEnterFrames) {
+        _isColorMode = false;
+        _colorFistFrames = 0;
+        _colorHoldFrames = 0;
+        _colorTimeoutFrames = 0;
+        _lastFingerCount = -1;
+        debugPrint('COLOR_MODE exited (fist)');
+      }
+      return;
+    }
+
+    // Valid gesture — reset exit counter
+    _colorTimeoutFrames = 0;
+
+    // Only accept 1–4 fingers
+    if (fingerCount < 1 || fingerCount > 4) {
+      _colorHoldFrames = 0;
+      return;
+    }
+
+    // Hold-to-confirm: same finger count must be stable
+    if (fingerCount == _lastFingerCount) {
+      _colorHoldFrames++;
+    } else {
+      _lastFingerCount = fingerCount;
+      _colorHoldFrames = 0;
+    }
+
+    debugPrint(
+      'COLOR_MODE fingerCount=$fingerCount '
+      'holdFrames=$_colorHoldFrames / $_colorConfirmFrames '
+      'color=${_fingerCountToColor(fingerCount)?.label ?? "none"}',
+    );
+
+    if (_colorHoldFrames >= _colorConfirmFrames) {
+      final selected = _fingerCountToColor(fingerCount);
+      if (selected != null && selected != _activeDrawColor) {
+        _activeDrawColor = selected;
+        _colorHoldFrames = 0;
+        debugPrint('COLOR_MODE applied color=${selected.label}');
+      }
+    }
+  }
+
+  /// Maps 1–4 fingers to a draw color; returns null for invalid counts.
+  _DrawColor? _fingerCountToColor(int count) => const {
+    1: _DrawColor.blue,
+    2: _DrawColor.green,
+    3: _DrawColor.yellow,
+    4: _DrawColor.red,
+  }[count];
+
+  void _appendStrokePoint(Offset rawPoint, double handScale) {
+    if (!_isInsideCanvas(rawPoint)) {
+      if (_activeStroke.isNotEmpty && _activeStroke.last != null) {
+        _activeStroke.add(null);
+      }
+      // Keep smoothed state so next valid point blends in cleanly.
+      return;
+    }
+
+    // ── Stage 1: Exponential moving average ──────────────────────────────────
+    // Blend toward the raw point gradually to dampen per-frame jitter.
+    final ema = _smoothedPoint == null
+        ? rawPoint
+        : Offset.lerp(_smoothedPoint!, rawPoint, _smoothLerp)!;
+    _smoothedPoint = ema;
+
+    // ── Stage 2: Moving-average over last N EMA points ───────────────────────
+    _smoothBuf.add(ema);
+    if (_smoothBuf.length > _smoothBufSize) {
+      _smoothBuf.removeAt(0);
+    }
+    final point = _smoothBuf.fold(Offset.zero, (a, b) => a + b) /
+        _smoothBuf.length.toDouble();
+
+    // ── Minimum-movement gate ────────────────────────────────────────────────
     final lastPoint = _lastStrokePoint();
-    final minMovement = max(2.0, handScale * _strokeMovementRatio);
-    final pointSpacing = max(3.0, handScale * _strokePointSpacingRatio);
+    final minMovement = max(1.5, handScale * _strokeMovementRatio);
+    final pointSpacing = max(2.5, handScale * _strokePointSpacingRatio);
 
     if (lastPoint == null ||
         _activeStroke.isEmpty ||
@@ -432,6 +825,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       return;
     }
 
+    // ── Interpolate to fill any gap caused by fast movement ──────────────────
     final segments = max(1, (distance / pointSpacing).floor());
     for (int i = 1; i <= segments; i++) {
       final t = i / segments;
@@ -486,14 +880,13 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
     if (committedPoints.any((point) => point != null)) {
       _shapes.add(
-        _DrawableShape(
-          points: committedPoints,
-          color: _activeDrawColor,
-        ),
+        _DrawableShape(points: committedPoints, color: _activeDrawColor),
       );
     }
 
     _activeStroke = [];
+    _smoothedPoint = null;
+    _smoothBuf.clear();
   }
 
   void _applyErase(Offset center, double radius) {
@@ -572,28 +965,32 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     required bool pinchOpen,
     required bool pinchActive,
     required bool drawCondition,
+    required bool hardInvalidCondition,
+    required bool indexDominant,
+    required double indexStrength,
+    required double middleStrength,
+    required double ringStrength,
+    required double pinkyStrength,
     required bool isErasing,
+    required int extendedFingersCount,
   }) {
-    final pinchText = pinchRatio.isNaN
-        ? 'NaN'
-        : pinchRatio.toStringAsFixed(3);
+    final pinchText = pinchRatio.isNaN ? 'NaN' : pinchRatio.toStringAsFixed(3);
+    final s = (double v) => v.toStringAsFixed(1);
 
     debugPrint(
       'DRAW_FRAME '
+      'idx=${s(indexStrength)} mid=${s(middleStrength)} '
+      'rng=${s(ringStrength)} pky=${s(pinkyStrength)} '
+      'indexDominant=$indexDominant '
       'indexExtended=$indexExtended '
-      'middleExtended=$middleExtended '
-      'ringExtended=$ringExtended '
-      'pinkyExtended=$pinkyExtended '
       'thumbExtended=$thumbExtended '
-      'thumbExtendedForErase=$thumbExtendedForErase '
-      'pinchRatio=$pinchText '
-      'pinchClosed=$pinchClosed '
-      'pinchOpen=$pinchOpen '
-      'pinchActive=$pinchActive '
+      'extendedFingersCount=$extendedFingersCount '
+      'pinchRatio=$pinchText pinchClosed=$pinchClosed '
       'drawCondition=$drawCondition '
+      'hardInvalid=$hardInvalidCondition '
       'isDrawing=$_isDrawing '
       'isErasing=$isErasing '
-      'invalidFrameCount=$_invalidFrameCount',
+      'buf=$_invalidFrameCount',
     );
   }
 
@@ -618,6 +1015,19 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       _eraseCenter = null;
       _eraseRadius = 0;
       _showPalette = false;
+      _smoothedPoint = null;
+      _smoothBuf.clear();
+      _indexStableFrames = 0;
+      // Move state reset
+      _moveShapeIndex = null;
+      _lastPinchMidpoint = null;
+      _wasPinchActive = false;
+      // Color mode reset
+      _isColorMode = false;
+      _colorFistFrames = 0;
+      _colorHoldFrames = 0;
+      _colorTimeoutFrames = 0;
+      _lastFingerCount = -1;
     });
   }
 
@@ -895,14 +1305,16 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                           shapes: _shapes,
                           activeStroke: _activeStroke,
                           landmarks: _handLandmarks,
-                          selectedShape: null,
+                          selectedShape:
+                              _moveShapeIndex != null && _moveShapeIndex! < _shapes.length
+                                  ? _shapes[_moveShapeIndex!]
+                                  : null,
                           drawColor: _activeDrawColor,
-                          gestureMode:
-                              _isErasing
-                                  ? _GestureMode.erasing
-                                  : _isDrawing
-                                  ? _GestureMode.drawing
-                                  : _GestureMode.idle,
+                          gestureMode: _isErasing
+                              ? _GestureMode.erasing
+                              : _isDrawing
+                              ? _GestureMode.drawing
+                              : _GestureMode.idle,
                           eraseCenter: _eraseCenter,
                           eraseRadius: _eraseRadius,
                           transformProgress: transformProgress,
@@ -1004,6 +1416,10 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     final hasHand = _handLandmarks.length == 21;
     final mode = _isErasing
         ? _GestureMode.erasing
+        : (_pinchActive && _moveShapeIndex != null)
+        ? _GestureMode.moving
+        : _isColorMode
+        ? _GestureMode.colorMode
         : _isDrawing
         ? _GestureMode.drawing
         : _GestureMode.idle;
@@ -1318,7 +1734,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   }
 }
 
-enum _GestureMode { idle, drawing, moving, erasing }
+enum _GestureMode { idle, drawing, moving, erasing, colorMode }
 
 enum _TouchTool { draw, erase }
 
@@ -1328,6 +1744,7 @@ extension _GestureModeX on _GestureMode {
     _GestureMode.drawing: 'Draw',
     _GestureMode.moving: 'Move',
     _GestureMode.erasing: 'Erase',
+    _GestureMode.colorMode: 'Color',
   }[this]!;
 
   String get hint => const {
@@ -1335,6 +1752,7 @@ extension _GestureModeX on _GestureMode {
     _GestureMode.drawing: 'Index finger only',
     _GestureMode.moving: 'Pinch to move last shape',
     _GestureMode.erasing: 'Open hand (thumb out) erase',
+    _GestureMode.colorMode: '1–4 fingers • hold to confirm',
   }[this]!;
 
   IconData get icon => const {
@@ -1342,6 +1760,7 @@ extension _GestureModeX on _GestureMode {
     _GestureMode.drawing: Icons.edit_rounded,
     _GestureMode.moving: Icons.pan_tool_rounded,
     _GestureMode.erasing: Icons.cleaning_services_rounded,
+    _GestureMode.colorMode: Icons.color_lens_rounded,
   }[this]!;
 
   Color get accentColor => {
@@ -1349,6 +1768,7 @@ extension _GestureModeX on _GestureMode {
     _GestureMode.drawing: _DrawColor.blue.strokeColor,
     _GestureMode.moving: const Color(0xFF9C86FF),
     _GestureMode.erasing: _DrawColor.yellow.strokeColor,
+    _GestureMode.colorMode: _DrawColor.red.strokeColor,
   }[this]!;
 }
 
