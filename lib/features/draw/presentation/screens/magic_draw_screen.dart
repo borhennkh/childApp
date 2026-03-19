@@ -1329,10 +1329,27 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
               ),
             ),
             Positioned(top: 8, left: 8, right: 8, child: _buildTopBar()),
+            // Bottom-left: compact mode pill
+            // Bottom-right: compact color dots
+            // Both fade while actively drawing so the canvas stays clean.
             Positioned(
-              top: 72,
+              bottom: 12,
+              left: 12,
               right: 12,
-              child: IgnorePointer(child: _buildGestureStatusOverlay()),
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 220),
+                  opacity: _isDrawing ? 0.30 : 0.82,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      _buildCompactModeIndicator(),
+                      _buildCompactColorDots(),
+                    ],
+                  ),
+                ),
+              ),
             ),
             if (_showPalette)
               Positioned(
@@ -1397,6 +1414,98 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         ],
       ),
       child: _buildColorPalette(),
+    );
+  }
+
+  // Compact mode indicator pill — replaces the large top-right overlay.
+  Widget _buildCompactModeIndicator() {
+    final mode = _isErasing
+        ? _GestureMode.erasing
+        : (_pinchActive && _moveShapeIndex != null)
+        ? _GestureMode.moving
+        : _isColorMode
+        ? _GestureMode.colorMode
+        : _isDrawing
+        ? _GestureMode.drawing
+        : _GestureMode.idle;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: const Color(0x99482E84), // semi-transparent dockGlass
+        border: Border.all(color: mode.accentColor.withOpacity(0.40), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: mode.accentColor.withOpacity(0.20),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(mode.icon, color: mode.accentColor, size: 14),
+          const SizedBox(width: 6),
+          Text(
+            mode.label,
+            style: GoogleFonts.nunito(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              height: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Compact color dots row — replaces the large top-right color panel.
+  Widget _buildCompactColorDots() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: const Color(0x99482E84),
+        border: Border.all(
+          color: _PortalTokens.portalStroke.withOpacity(0.30),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: _DrawColor.values.map((color) {
+          final isActive = _activeDrawColor == color;
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+              width: isActive ? 20 : 16,
+              height: isActive ? 20 : 16,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color.bubbleColor,
+                border: Border.all(
+                  color: isActive ? Colors.white : color.strokeColor.withOpacity(0.35),
+                  width: isActive ? 2.0 : 1.0,
+                ),
+                boxShadow: [
+                  if (isActive)
+                    BoxShadow(
+                      color: color.strokeColor.withOpacity(0.55),
+                      blurRadius: 8,
+                    ),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
     );
   }
 
