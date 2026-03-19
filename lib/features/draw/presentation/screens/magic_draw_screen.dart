@@ -8,6 +8,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/animations/character_animation_controller.dart';
+import '../../../../core/widgets/orson_peek_overlay.dart';
 
 class _PortalTokens {
   const _PortalTokens._();
@@ -155,6 +157,9 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   static final Random _rng = Random();
 
+  // ── Character companion controller ─────────────────────────────────────────
+  late final CharacterAnimationController _characterController;
+
   @override
   void initState() {
     super.initState();
@@ -175,6 +180,10 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       duration: const Duration(milliseconds: 2100),
     );
 
+    // Character companion — idle-peek behaviour.
+    _characterController = CharacterAnimationController();
+    _characterController.startIdleTracking();
+
     _startTracking();
   }
 
@@ -186,6 +195,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     _transformCtrl.dispose();
     _coordSub?.cancel();
     _controlChannel.invokeMethod<void>('stop').catchError((_) {});
+    _characterController.dispose();
     super.dispose();
   }
 
@@ -450,6 +460,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                   hardInvalidCondition: hardInvalidCondition,
                 );
                 if (_isDrawing) {
+                  // Hand-drawing active = user is interacting.
+                  _characterController.onUserInteraction();
                   _appendStrokePoint(localLandmarks[8], handScale);
                 }
               }
@@ -1017,6 +1029,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   void _onTouchStart(Offset position) {
     debugPrint("TOUCH START at $position");
+    // Any touch = user is active → hide character + reset idle timer.
+    _characterController.onUserInteraction();
     setState(() {
       _currentInputMode = InputMode.touch;
       _lastTouchTime = DateTime.now();
@@ -1049,6 +1063,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   void _onTouchUpdate(Offset position) {
     debugPrint("TOUCH UPDATE at $position");
+    // Continuous touch = user is still active.
+    _characterController.onUserInteraction();
     setState(() {
       _currentInputMode = InputMode.touch;
       _lastTouchTime = DateTime.now();
@@ -1901,6 +1917,16 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                   );
                 },
               ),
+            ),
+          ),
+          // ── Orson idle-peek companion ─────────────────────────────────────
+          // Sits outside the canvas GestureDetector; IgnorePointer ensures
+          // it never intercepts drawing touches.
+          ListenableBuilder(
+            listenable: _characterController,
+            builder: (context, _) => OrsonPeekOverlay(
+              controller: _characterController,
+              isVisible: _characterController.isVisible,
             ),
           ),
           if (_isTransforming)
