@@ -38,7 +38,7 @@ class OrsonPeekOverlay extends StatelessWidget {
     // Character size: ~130 px wide.
     // Slide-in: translate from (0.4, 0) → (0, 0) so only ~60 % is visible
     // when fully "in" — giving the peeking effect without covering the canvas.
-    const double charSize   = 169.0;
+    const double charSize = 169.0;
     const double peekOffset = 68.0; // how much stays off the right edge
 
     return Positioned(
@@ -48,18 +48,17 @@ class OrsonPeekOverlay extends StatelessWidget {
       child: IgnorePointer(
         child: AnimatedSlide(
           offset: isVisible ? Offset.zero : const Offset(1.2, 0),
-          duration: const Duration(milliseconds: 420),
+          duration: const Duration(milliseconds: 260),
           curve: isVisible ? Curves.easeOutBack : Curves.easeIn,
           child: AnimatedOpacity(
             opacity: isVisible ? 1.0 : 0.0,
-            duration: const Duration(milliseconds: 300),
+            duration: const Duration(milliseconds: 240),
             child: SizedBox(
               width: charSize,
               height: charSize,
               child: RiveWidgetBuilder(
                 fileLoader: controller.fileLoader,
-                stateMachineSelector:
-                    const StateMachineNamed('Animations'),
+                stateMachineSelector: const StateMachineNamed('Animations'),
                 dataBind: const AutoBind(),
                 onLoaded: _onRiveLoaded,
                 builder: (context, state) {

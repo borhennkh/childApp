@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
 import '../draw/presentation/screens/magic_draw_screen.dart';
+import '../adventure_hub/daily_adventure_hub_screen.dart';
 
 /// Home page with Rive animated mascot character.
 /// Uses Data Binding (ViewModel) to fire triggers:
@@ -437,7 +438,7 @@ class _HomePageState extends State<HomePage>
                   _fireEmotion(_happyTrigger);
                   Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (_) => const MagicDrawScreen(),
+                      builder: (_) => const DailyAdventureHubScreen(),
                     ),
                   );
                 },

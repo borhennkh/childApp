@@ -25,16 +25,16 @@ class CharacterAnimationController extends ChangeNotifier {
   static final Random _rng = Random();
 
   // ── Timing constants ────────────────────────────────────────────────────────
-  static const int _idleMinMs     = 3000;
-  static const int _idleRangeMs   = 1000; // 3–4 s
-  static const int _visibilityMs  = 3000; // stay visible 3 s
-  static const int _waveDelayMs   = 0;    // fire wave immediately on appear
+  static const int _idleMinMs = 3000;
+  static const int _idleRangeMs = 1000; // 3–4 s
+  static const int _visibilityMs = 4800; // stay visible 4.8 s
+  static const int _waveDelayMs = 0; // fire wave immediately on appear
   static const int _breathDelayMs = 1600; // switch to breathe 1.6 s after wave
-  static const int _blinkMinMs    = 3000;
-  static const int _blinkRangeMs  = 3000; // blink every 3–6 s
+  static const int _blinkMinMs = 3000;
+  static const int _blinkRangeMs = 3000; // blink every 3–6 s
   static const int _cooldownMinMs = 5000;
   static const int _cooldownRangeMs = 3000; // cooldown 5–8 s
-  static const int _guardWindowMs = 700;   // how long _triggersReady stays false
+  static const int _guardWindowMs = 700; // how long _triggersReady stays false
 
   // ── Rive trigger references (set by attach()) ───────────────────────────────
   ViewModelInstanceTrigger? _waveTrigger;
@@ -48,9 +48,9 @@ class CharacterAnimationController extends ChangeNotifier {
   bool _isVisible = false;
 
   // ── Internal state ──────────────────────────────────────────────────────────
-  bool _triggersReady  = false;
-  bool _isCoolingDown  = false;
-  bool _disposed       = false;
+  bool _triggersReady = false;
+  bool _isCoolingDown = false;
+  bool _disposed = false;
 
   Timer? _idleTimer;
   Timer? _visibilityTimer;
@@ -59,6 +59,7 @@ class CharacterAnimationController extends ChangeNotifier {
   Timer? _guardResetTimer;
   Timer? _waveTimer;
   Timer? _breathTimer;
+  Timer? _firstBlinkTimer;
 
   // ── FileLoader (owned here, shared with the overlay) ───────────────────────
   final FileLoader fileLoader = FileLoader.fromAsset(
@@ -72,11 +73,11 @@ class CharacterAnimationController extends ChangeNotifier {
 
   /// Attach Rive ViewModel triggers. Called by the overlay's `onLoaded`.
   void attach(ViewModelInstance vmi) {
-    _waveTrigger   = vmi.trigger('anim_wave');
+    _waveTrigger = vmi.trigger('anim_wave');
     _breathTrigger = vmi.trigger('anim_breathLOOP');
-    _blinkTrigger  = vmi.trigger('Blink');
-    _idleTrigger   = vmi.trigger('anim_idle');
-    _faceEmotion   = vmi.enumerator('FaceEmotion');
+    _blinkTrigger = vmi.trigger('Blink');
+    _idleTrigger = vmi.trigger('anim_idle');
+    _faceEmotion = vmi.enumerator('FaceEmotion');
 
     // Keep the character looking happy while on the draw screen.
     _faceEmotion?.value = 'Happy';
@@ -138,20 +139,36 @@ class CharacterAnimationController extends ChangeNotifier {
     notifyListeners();
     debugPrint('👀 CharacterController: character appearing');
 
-    // 1. Wave immediately on appearance.
-    _waveTimer = Timer(const Duration(milliseconds: _waveDelayMs), () {
-      _safeTrigger(_waveTrigger, label: 'anim_wave');
+    final playWaveFirst = _rng.nextDouble() < 0.70;
+
+    // 1. Choose between wave-first (70%) and direct breathing (30%).
+    if (playWaveFirst) {
+      _waveTimer = Timer(const Duration(milliseconds: _waveDelayMs), () {
+        _safeTrigger(_waveTrigger, label: 'anim_wave');
+      });
+
+      // 2. Switch to breath loop after ~1.6 s.
+      _breathTimer = Timer(const Duration(milliseconds: _breathDelayMs), () {
+        _safeTrigger(_breathTrigger, label: 'anim_breathLOOP');
+      });
+    } else {
+      _breathTimer = Timer(Duration.zero, () {
+        _safeTrigger(_breathTrigger, label: 'anim_breathLOOP');
+      });
+      debugPrint('🎭 CharacterController: skipped wave, breathing directly');
+    }
+
+    // 3. Guarantee at least one blink while visible.
+    _firstBlinkTimer = Timer(const Duration(milliseconds: 2400), () {
+      if (!_disposed && _isVisible) {
+        _safeTrigger(_blinkTrigger, label: 'Blink');
+      }
     });
 
-    // 2. Switch to breath loop after ~1.6 s.
-    _breathTimer = Timer(const Duration(milliseconds: _breathDelayMs), () {
-      _safeTrigger(_breathTrigger, label: 'anim_breathLOOP');
-    });
-
-    // 3. Start the blink loop.
+    // 4. Keep random blink loop for natural behavior.
     _scheduleBlink();
 
-    // 4. Auto-hide after the visibility window.
+    // 5. Auto-hide after the visibility window.
     _visibilityTimer = Timer(
       const Duration(milliseconds: _visibilityMs),
       _hideCharacter,
@@ -219,8 +236,10 @@ class CharacterAnimationController extends ChangeNotifier {
   ///   next trigger cannot overlap.
   void _safeTrigger(ViewModelInstanceTrigger? trigger, {String? label}) {
     if (!_triggersReady || trigger == null || _disposed) {
-      debugPrint('🚫 CharacterController: trigger skipped ($label) '
-          'ready=$_triggersReady attached=${trigger != null}');
+      debugPrint(
+        '🚫 CharacterController: trigger skipped ($label) '
+        'ready=$_triggersReady attached=${trigger != null}',
+      );
       return;
     }
 
@@ -243,16 +262,18 @@ class CharacterAnimationController extends ChangeNotifier {
     _idleTimer?.cancel();
     _visibilityTimer?.cancel();
     _blinkTimer?.cancel();
+    _firstBlinkTimer?.cancel();
     _cooldownTimer?.cancel();
     _guardResetTimer?.cancel();
     _waveTimer?.cancel();
     _breathTimer?.cancel();
-    _idleTimer       = null;
+    _idleTimer = null;
     _visibilityTimer = null;
-    _blinkTimer      = null;
-    _cooldownTimer   = null;
+    _blinkTimer = null;
+    _firstBlinkTimer = null;
+    _cooldownTimer = null;
     _guardResetTimer = null;
-    _waveTimer       = null;
-    _breathTimer     = null;
+    _waveTimer = null;
+    _breathTimer = null;
   }
 }
