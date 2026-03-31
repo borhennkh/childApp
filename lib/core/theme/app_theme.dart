@@ -57,6 +57,31 @@ class AppTheme {
   static const Color dividerLight = Color(0x1A000000); // 10% opacity
   static const Color dividerDark = Color(0x1AFFFFFF);
 
+  // ── Night-sky background gradient ──────────────────────────────────────────
+  static const Color bgDeepest  = Color(0xFF070520); // near-black deep navy
+  static const Color bgDeep     = Color(0xFF0D0A30); // deep sky
+  static const Color bgMid      = Color(0xFF1F1762); // mid violet
+  static const Color bgHigh     = Color(0xFF352D8A); // violet
+  static const Color bgViolet   = Color(0xFF6A5EC0); // soft violet glow
+
+  // ── Primary CTA gradient (gold → deep amber) ───────────────────────────────
+  static const Color ctaGold    = Color(0xFFFFE07A); // warm lemon top
+  static const Color ctaAmber   = Color(0xFFFFAA28); // amber mid
+  static const Color ctaBurnt   = Color(0xFFE07800); // deep orange base
+
+  // ── Accent ─────────────────────────────────────────────────────────────────
+  static const Color accentAmber = Color(0xFFFFD68A); // amber glow
+
+  // ── Translucent glass surfaces ─────────────────────────────────────────────
+  static const Color surfaceGlass    = Color(0x28FFFFFF); // ~16% white
+  static const Color surfaceGlassDim = Color(0x1AFFFFFF); // ~10% white
+
+  // ── White opacity utilities (text overlays, borders) ──────────────────────
+  static const Color white80 = Color(0xCCFFFFFF); // 80% white
+  static const Color white60 = Color(0x99FFFFFF);  // 60% white
+  static const Color white25 = Color(0x40FFFFFF);  // 25% white
+  static const Color white08 = Color(0x14FFFFFF);  // 8% white
+
   /// Light theme optimized for educational content
   static ThemeData lightTheme = ThemeData(
     brightness: Brightness.light,
@@ -767,6 +792,19 @@ class AppTheme {
       stops: [0.0, 1.0],
     ),
   );
+
+  /// 5-stop night-sky background gradient shared across Hub, Story, Draw screens
+  static BoxDecoration get skyBackground => const BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      stops: [0.0, 0.28, 0.55, 0.80, 1.0],
+      colors: [bgDeepest, bgDeep, bgMid, bgHigh, bgViolet],
+    ),
+  );
+
+  /// Primary CTA gradient colors (gold → amber → burnt orange)
+  static const List<Color> ctaGradientColors = [ctaGold, ctaAmber, ctaBurnt];
 
   /// Animation duration constants following design specifications
   static const Duration feedbackDuration = Duration(milliseconds: 100);

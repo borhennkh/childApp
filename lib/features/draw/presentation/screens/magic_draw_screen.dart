@@ -14,25 +14,25 @@ import '../../../../core/widgets/orson_peek_overlay.dart';
 class _PortalTokens {
   const _PortalTokens._();
 
-  // Draw-screen palette aligned with the global app theme.
-  static const Color nightTop = AppTheme.backgroundDark;
-  static const Color nightMid = AppTheme.surfaceDark;
-  static const Color nightBottom = Color(0xFF2A1B4B);
+  // Draw-screen palette — dark magical world, aligned with Hub + Story.
+  static const Color nightTop    = AppTheme.bgDeepest; // near-black navy
+  static const Color nightMid    = AppTheme.bgDeep;    // deep sky
+  static const Color nightBottom = AppTheme.bgHigh;    // rich violet
 
-  static const Color cyanGlow = AppTheme.gradientStart;
-  static const Color cyanSoft = Color(0xFFD9CEFF);
-  static const Color goldSpark = AppTheme.gradientEnd;
+  static const Color cyanGlow  = AppTheme.gradientStart; // indigo #6366F1
+  static const Color cyanSoft  = Color(0xFFD9CEFF);
+  static const Color goldSpark = AppTheme.accentAmber;   // amber/gold
 
   static const Color portalFrameA = AppTheme.gradientStart;
   static const Color portalFrameB = AppTheme.gradientEnd;
   static const Color portalStroke = Color(0xFFCAB8FF);
 
-  static const Color canvasPaperTop = AppTheme.surfaceLight;
+  static const Color canvasPaperTop    = AppTheme.surfaceLight;
   static const Color canvasPaperBottom = Color(0xFFF1EDFF);
-  static const Color canvasBorder = Color(0xFFDCD2FF);
+  static const Color canvasBorder      = Color(0xFFDCD2FF);
 
-  static const Color dockGlass = Color(0x88482E84);
-  static const Color dockStroke = Color(0x66CAB8FF);
+  static const Color dockGlass  = Color(0xAA1F1762);     // bgMid glass
+  static const Color dockStroke = AppTheme.white25;      // glass border (25% white)
   static const Color dockShadow = Color(0x88040A16);
 }
 
@@ -1235,21 +1235,21 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(22),
-              gradient: LinearGradient(
+              gradient: const LinearGradient(
                 colors: [
-                  _PortalTokens.cyanGlow.withOpacity(0.18),
-                  _PortalTokens.portalFrameB.withOpacity(0.42),
+                  AppTheme.surfaceGlass,
+                  AppTheme.white08,
                 ],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
               border: Border.all(
-                color: _PortalTokens.cyanSoft.withOpacity(0.45),
+                color: Colors.white.withOpacity(0.30),
                 width: 1.0,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: _PortalTokens.cyanGlow.withOpacity(0.22),
+                  color: _PortalTokens.cyanGlow.withOpacity(0.18),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -1272,7 +1272,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                 Text(
                   'Draw it, then spark it to life',
                   style: GoogleFonts.inter(
-                    color: _PortalTokens.cyanSoft.withOpacity(0.92),
+                    color: Colors.white.withOpacity(0.65),
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     height: 1,
@@ -1381,7 +1381,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                       radius: 1.08,
                       colors: [
                         Colors.transparent,
-                        const Color(0xFF24164A).withOpacity(0.14),
+                        AppTheme.bgMid.withOpacity(0.25),
                       ],
                       stops: const [0.72, 1.0],
                     ),
@@ -1531,7 +1531,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        color: const Color(0x99482E84), // semi-transparent dockGlass
+        color: const Color(0xBB1F1762), // semi-transparent Hub skyMid
         border: Border.all(color: mode.accentColor.withOpacity(0.40), width: 1),
         boxShadow: [
           BoxShadow(
@@ -1566,9 +1566,9 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        color: const Color(0x99482E84),
+        color: const Color(0xBB1F1762),
         border: Border.all(
-          color: _PortalTokens.portalStroke.withOpacity(0.30),
+          color: Colors.white.withOpacity(0.22),
           width: 1,
         ),
       ),
@@ -1681,7 +1681,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                 Text(
                   hasHand ? mode.hint : 'Show your hand',
                   style: GoogleFonts.inter(
-                    color: _PortalTokens.cyanSoft.withOpacity(0.88),
+                    color: Colors.white.withOpacity(0.65),
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                     height: 1,
@@ -1773,7 +1773,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
           Text(
             '${_activeDrawColor.label} • 2 / 3 / 4 fingers',
             style: GoogleFonts.inter(
-              color: _PortalTokens.cyanSoft.withOpacity(0.88),
+              color: Colors.white.withOpacity(0.65),
               fontSize: 11,
               fontWeight: FontWeight.w600,
             ),
@@ -2070,8 +2070,11 @@ class _MagicBackground extends StatelessWidget {
               colors: [
                 _PortalTokens.nightTop,
                 _PortalTokens.nightMid,
+                Color(0xFF1F1762),
                 _PortalTokens.nightBottom,
+                Color(0xFF6A5EC0),
               ],
+              stops: [0.0, 0.30, 0.55, 0.82, 1.0],
             ),
           ),
         ),
@@ -2627,21 +2630,21 @@ class _BubbleIconButtonState extends State<_BubbleIconButton> {
             gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFF5B43A5), Color(0xFF4A348E)],
+              colors: [Color(0xFF352D8A), Color(0xFF1F1762)],
             ),
             border: Border.all(
-              color: _PortalTokens.cyanSoft.withOpacity(0.55),
+              color: Colors.white.withOpacity(0.35),
               width: 1.2,
             ),
             boxShadow: [
               BoxShadow(
-                color: _PortalTokens.cyanGlow.withOpacity(0.36),
+                color: _PortalTokens.cyanGlow.withOpacity(0.28),
                 blurRadius: 18,
                 offset: const Offset(0, 8),
               ),
             ],
           ),
-          child: Icon(widget.icon, color: _PortalTokens.cyanSoft, size: 22),
+          child: Icon(widget.icon, color: Colors.white, size: 22),
         ),
       ),
     );
@@ -2694,12 +2697,11 @@ class _ToolBubbleButtonState extends State<_ToolBubbleButton> {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: highlight
-                  ? const [Color(0xFF7E5AE4), Color(0xFF6747CA)]
-                  : const [Color(0xFF503C8D), Color(0xFF3C2D72)],
+                  ? const [Color(0xFF4F46E5), Color(0xFF4338CA)]
+                  : const [Color(0xFF352D8A), Color(0xFF1F1762)],
             ),
             border: Border.all(
-              color: (highlight ? _PortalTokens.cyanSoft : Colors.white)
-                  .withOpacity(highlight ? 0.54 : 0.18),
+              color: Colors.white.withOpacity(highlight ? 0.40 : 0.18),
               width: 1,
             ),
             boxShadow: [
@@ -2883,29 +2885,29 @@ class _MagicActionStripButtonState extends State<_MagicActionStripButton>
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(20),
                     gradient: const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
                       colors: [
-                        Color(0xFFA88BFF),
-                        AppTheme.gradientEnd,
-                        AppTheme.gradientStart,
+                        AppTheme.ctaGold,
+                        AppTheme.ctaAmber,
+                        AppTheme.ctaBurnt,
                       ],
                     ),
                     border: Border.all(
                       color: Colors.white.withOpacity(0.58),
                       width: 1,
                     ),
-                    boxShadow: [
+                    boxShadow: const [
                       BoxShadow(
-                        color: _PortalTokens.goldSpark.withOpacity(0.34),
+                        color: Color(0x55FFB84D), // amber bloom
                         blurRadius: 16,
                         spreadRadius: 1,
-                        offset: const Offset(0, 5),
+                        offset: Offset(0, 5),
                       ),
                       BoxShadow(
-                        color: _PortalTokens.cyanGlow.withOpacity(0.32),
+                        color: Color(0x303030AA), // purple depth
                         blurRadius: 20,
-                        offset: const Offset(0, 10),
+                        offset: Offset(0, 10),
                       ),
                     ],
                   ),
@@ -3033,12 +3035,12 @@ class _MagicActionButtonState extends State<_MagicActionButton> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(28),
                 gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
                   colors: [
-                    Color(0xFFB39EFF),
-                    AppTheme.gradientEnd,
-                    AppTheme.gradientStart,
+                    Color(0xFFFFE07A),
+                    Color(0xFFFFAA28),
+                    Color(0xFFE07800),
                   ],
                 ),
                 border: Border.all(
@@ -3047,7 +3049,7 @@ class _MagicActionButtonState extends State<_MagicActionButton> {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFFA88BFF).withOpacity(0.52),
+                    color: const Color(0xFFFFB84D).withOpacity(0.45),
                     blurRadius: 26,
                     spreadRadius: 1,
                     offset: const Offset(0, 10),

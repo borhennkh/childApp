@@ -2,30 +2,19 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../core/theme/app_theme.dart';
+import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../story/story_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Palette
+// Screen-local palette — only values without an AppTheme equivalent
 // ─────────────────────────────────────────────────────────────────────────────
 class _Pal {
-  // Sky tones (used in background gradient)
-  static const Color skyDeep    = Color(0xFF0D0A30);
-  static const Color skyMid     = Color(0xFF1F1762);
-  static const Color skyHigh    = Color(0xFF352D8A);
-
-  // Amber / gold
-  static const Color amberGlow  = Color(0xFFFFD68A);
-  static const Color amberLight = Color(0xFFFFEBAA);
-
-  // Lock / inactive
+  // Lock / inactive state
   static const Color lockGrey   = Color(0xFF7A7599);
+  static const Color amberLight = Color(0xFFFFEBAA); // active badge label
 
-  // White tints
-  static const Color white25    = Color(0x40FFFFFF);
-  static const Color white50    = Color(0x80FFFFFF);
-  static const Color white60    = Color(0x99FFFFFF);
-
-  // Amber tints
+  // Amber tints (step node decorations)
   static const Color amberBrd   = Color(0x99FFB84D);
   static const Color amberBadge = Color(0x33FFB84D);
   static const Color amberSub   = Color(0xCCFFD68A);
@@ -184,7 +173,7 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
     final size = MediaQuery.of(context).size;
 
     return Scaffold(
-      backgroundColor: _Pal.skyDeep,
+      backgroundColor: AppTheme.bgDeep,
       body: Stack(
         children: [
           // Layer 1 – deep gradient
@@ -224,11 +213,11 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
             end: Alignment.bottomRight,
             stops: [0.0, 0.30, 0.62, 0.88, 1.0],
             colors: [
-              Color(0xFF070520), // near-black deep navy
-              _Pal.skyDeep,
-              _Pal.skyMid,
-              _Pal.skyHigh,
-              Color(0xFF6A5EC0), // soft violet glow at bottom-right
+              AppTheme.bgDeepest,
+              AppTheme.bgDeep,
+              AppTheme.bgMid,
+              AppTheme.bgHigh,
+              AppTheme.bgViolet,
             ],
           ),
         ),
@@ -377,7 +366,7 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
                 style: GoogleFonts.nunito(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
-                  color: _Pal.white60,
+                  color: AppTheme.white60,
                   letterSpacing: 0.3,
                   height: 1.4,
                 ),
@@ -409,7 +398,7 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
                   style: GoogleFonts.nunito(
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
-                    color: _Pal.white25,
+                    color: AppTheme.white25,
                     letterSpacing: 3.2,
                   ),
                 ),
@@ -430,12 +419,12 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
                         end: Alignment.bottomCenter,
                         stops: [0.0, 0.18, 1.0],
                         colors: [
-                          Color(0x28FFFFFF), // top bright edge
-                          Color(0x12FFFFFF), // mid glass body
-                          Color(0x08FFFFFF), // bottom fade
+                          AppTheme.surfaceGlass,   // top bright edge
+                          Color(0x12FFFFFF),        // mid glass body
+                          Color(0x08FFFFFF),        // bottom fade
                         ],
                       ),
-                      border: Border.all(color: _Pal.white25, width: 1.2),
+                      border: Border.all(color: AppTheme.white25, width: 1.2),
                       boxShadow: const [
                         BoxShadow(
                           color: Color(0x40000000),
@@ -479,14 +468,14 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   const Icon(Icons.auto_awesome_rounded,
-                      color: _Pal.amberGlow, size: 13),
+                      color: AppTheme.accentAmber, size: 13),
                   const SizedBox(width: 6),
                   Text(
                     'Complete each step to unlock the next',
                     style: GoogleFonts.nunito(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
-                      color: _Pal.white50,
+                      color: AppTheme.navigationInactive,
                       letterSpacing: 0.1,
                     ),
                   ),
@@ -543,8 +532,11 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
               MaterialPageRoute(
                 builder: (_) => StoryScreen(
                   onFinished: () {
-                    // TODO: Navigate to Drawing screen
-                    Navigator.of(context).pop();
+                    Navigator.of(context).pushReplacement(
+                      MaterialPageRoute(
+                        builder: (_) => const MagicDrawScreen(),
+                      ),
+                    );
                   },
                 ),
               ),
@@ -591,7 +583,7 @@ class _GlassyPill extends StatelessWidget {
             style: GoogleFonts.nunito(
               fontSize: 13,
               fontWeight: FontWeight.w700,
-              color: _Pal.amberGlow,
+              color: AppTheme.accentAmber,
               letterSpacing: 0.5,
             ),
           ),
@@ -847,9 +839,9 @@ class _CtaButton extends StatelessWidget {
                             end: Alignment(0.5, 1.0),
                             stops: [0.0, 0.45, 1.0],
                             colors: [
-                              Color(0xFFFFE07A), // warm lemon top
-                              Color(0xFFFFAA28), // amber mid
-                              Color(0xFFE07800), // deep orange base
+                              AppTheme.ctaGold,    // warm lemon top
+                              AppTheme.ctaAmber,   // amber mid
+                              AppTheme.ctaBurnt,   // deep orange base
                             ],
                           ),
                         ),
