@@ -54,7 +54,6 @@ dependencies:
   json_annotation: ^4.8.1
   wakelock_plus: ^1.4.0
   audioplayers: ^6.0.0
-  camera: ^0.11.0
 
 
 dev_dependencies:

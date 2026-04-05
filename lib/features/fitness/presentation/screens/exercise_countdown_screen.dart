@@ -124,7 +124,7 @@ class _ExerciseCountdownScreenState extends State<ExerciseCountdownScreen>
 
   void _navigateToExercise() {
     if (!mounted) return;
-    context.read<FitnessViewModel>().startMockSession();
+    context.read<FitnessViewModel>().startSession();
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const ActiveExerciseScreen()),
     );

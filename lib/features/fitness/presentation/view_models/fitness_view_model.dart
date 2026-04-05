@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../data/services/fitness_native_service.dart';
 import '../../domain/models/exercise_definition.dart';
 
 enum FitnessSessionState { idle, active, completed }
@@ -15,24 +16,24 @@ class FitnessViewModel extends ChangeNotifier {
   int get targetReps => selectedExercise?.targetReps ?? 10;
   bool get isCompleted => repCount >= targetReps;
 
-  // ── Mock timer ─────────────────────────────────────────────────────────────
-  Timer? _mockTimer;
+  // ── Pose quality (Phase A: real MediaPipe detection) ──────────────────────
+  double poseQuality = 0.0;
+
+  // ── Native service subscription ───────────────────────────────────────────
+  final _nativeService = FitnessNativeService();
+  StreamSubscription<Map<String, dynamic>>? _nativeSub;
 
   // ── Daily rotation logic ───────────────────────────────────────────────────
-  /// Returns today's exercise based on day-of-year mod 3.
-  /// Deterministic — same result all day, rotates daily.
   ExerciseDefinition get todaysExercise {
     final dayOfYear = _dayOfYear(DateTime.now());
     return kExerciseRotation[dayOfYear % kExerciseRotation.length];
   }
 
-  int _dayOfYear(DateTime date) {
-    return date.difference(DateTime(date.year, 1, 1)).inDays;
-  }
+  int _dayOfYear(DateTime date) =>
+      date.difference(DateTime(date.year, 1, 1)).inDays;
 
   // ── Public API ─────────────────────────────────────────────────────────────
 
-  /// Assigns today's exercise and resets state. Call before navigating to tutorial.
   void prepareSession() {
     selectedExercise = todaysExercise;
     repCount = 0;
@@ -40,44 +41,76 @@ class FitnessViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Starts the mock rep simulation (one rep every 2 seconds).
-  void startMockSession() {
-    if (selectedExercise == null) prepareSession();
-    sessionState = FitnessSessionState.active;
+  /// Select a specific exercise (used by the exercise picker screen).
+  void selectExercise(ExerciseDefinition exercise) {
+    selectedExercise = exercise;
     repCount = 0;
+    sessionState = FitnessSessionState.idle;
     notifyListeners();
+  }
 
-    _mockTimer?.cancel();
-    _mockTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (repCount < targetReps) {
-        repCount++;
+  /// Marks the session as active and resets the rep counter.
+  /// Rep counts come exclusively from native events (Phase B).
+  void startSession() {
+    if (selectedExercise == null) prepareSession();
+    repCount = 0;
+    sessionState = FitnessSessionState.active;
+    notifyListeners();
+  }
+
+  void stopSession() {
+    sessionState = FitnessSessionState.idle;
+    notifyListeners();
+  }
+
+  void resetSession() {
+    repCount = 0;
+    sessionState = FitnessSessionState.idle;
+    notifyListeners();
+  }
+
+  // ── Native service lifecycle ───────────────────────────────────────────────
+
+  /// Call from ActiveExerciseScreen.initState to start receiving pose events.
+  void startNativeListening() {
+    _nativeSub?.cancel();
+    _nativeSub = _nativeService.eventStream.listen(
+      _onNativeEvent,
+      onError: (e) => debugPrint('FitnessNativeService error: $e'),
+    );
+  }
+
+  /// Call from ActiveExerciseScreen.dispose to stop receiving events.
+  void stopNativeListening() {
+    _nativeSub?.cancel();
+    _nativeSub = null;
+    poseQuality = 0.0;
+    // Do NOT notify here — widget may already be unmounted
+  }
+
+  void _onNativeEvent(Map<String, dynamic> event) {
+    switch (event['type'] as String?) {
+      case 'poseQuality':
+        final q = (event['quality'] as num?)?.toDouble() ?? 0.0;
+        poseQuality = q.clamp(0.0, 1.0);
+        notifyListeners();
+
+      case 'repCount':
+        final count = (event['count'] as num?)?.toInt() ?? 0;
+        if (sessionState != FitnessSessionState.active) return;
+        repCount = count;
         if (repCount >= targetReps) {
           sessionState = FitnessSessionState.completed;
-          _mockTimer?.cancel();
         }
         notifyListeners();
-      }
-    });
+    }
   }
 
-  /// Stops the session without completing it.
-  void stopSession() {
-    _mockTimer?.cancel();
-    sessionState = FitnessSessionState.idle;
-    notifyListeners();
-  }
-
-  /// Called by ActiveExerciseScreen when user taps "Play Again".
-  void resetSession() {
-    _mockTimer?.cancel();
-    repCount = 0;
-    sessionState = FitnessSessionState.idle;
-    notifyListeners();
-  }
+  // ──────────────────────────────────────────────────────────────────────────
 
   @override
   void dispose() {
-    _mockTimer?.cancel();
+    _nativeSub?.cancel();
     super.dispose();
   }
 }

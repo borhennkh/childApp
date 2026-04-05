@@ -44,9 +44,10 @@ dependencies {
     // MediaPipe Hand Landmark detection
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
 
-    // CameraX (previously transitive via Flutter camera plugin)
+    // CameraX
     val cameraxVersion = "1.3.4"
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")   // PreviewView
 }

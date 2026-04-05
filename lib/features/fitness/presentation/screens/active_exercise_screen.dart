@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
-import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -15,12 +15,18 @@ import 'exercise_complete_screen.dart';
 // ── Mascot logical states ───────────────────────────────────────────────────
 enum _MascotState { idle, encouraging, celebrating, nearCompletion }
 
-const _kFeedbackMessages = [
-  'Great job! 🌟',
+// ── Pose quality hint categories ────────────────────────────────────────────
+enum _PoseHint { none, tooClose, good }
+
+// Shown immediately after each rep (rotates)
+const _kRepMessages = [
+  'Great rep! 🌟',
+  'Nice one! ⭐',
   'Keep going! 💪',
-  'Nice move! ⭐',
-  'You got this! 🔥',
+  'Awesome! 🔥',
+  'You rock! 🎯',
 ];
+
 
 class ActiveExerciseScreen extends StatefulWidget {
   const ActiveExerciseScreen({super.key});
@@ -37,9 +43,11 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
   bool _isGameIntense = false;
   bool _alreadyShownAlmost = false;
 
-  // ── Feedback cycling ──────────────────────────────────────────────────────
-  int _feedbackIndex = 0;
-  Timer? _feedbackTimer;
+  // ── Speech state ──────────────────────────────────────────────────────────
+  int _repMessageIndex  = 0;   // rotates through _kRepMessages
+  int _idleMessageIndex = 0;   // rotates through _kIdleMessages
+  Timer? _idleSpeechTimer;     // fires when no rep arrives for a while
+  bool _halfwayFired    = false;
 
   // ── Mascot speech bubble ──────────────────────────────────────────────────
   String? _mascotSpeech;
@@ -67,9 +75,12 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
   // ── ViewModel ─────────────────────────────────────────────────────────────
   late FitnessViewModel _vm;
 
-  // ── Camera ─────────────────────────────────────────────────────────────────
-  CameraController? _cameraController;
-  bool _cameraReady = false;
+  // ── Pose quality hint ──────────────────────────────────────────────────────
+  // Start as tooClose so the very first quality event never fires "step back"
+  // (it can only cross tooClose→good, which is the welcome message).
+  _PoseHint _poseHint = _PoseHint.tooClose;
+  // Grace flag: ignore pose events for 2 s so "GO! 🚀" isn't immediately killed.
+  bool _poseHintsEnabled = false;
 
   // ───────────────────────────────────────────────────────────────────────────
 
@@ -84,71 +95,17 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
       riveFactory: Factory.rive,
     );
 
-    _initCamera();
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      // "GO!" speech bubble for 1.5 s
+      _vm.startNativeListening();
       _setMascotSpeech('GO! 🚀', duration: const Duration(milliseconds: 1500));
-      // Feedback cycling: first message at 3 s, then every 4 s
-      _feedbackTimer = Timer(const Duration(seconds: 3), _cycleFeedback);
-      // Start idle watch — fires if no rep arrives in 4.5 s
+      // Enable pose hints after 2 s so "GO!" isn't killed immediately
+      Timer(const Duration(seconds: 2), () {
+        if (mounted) _poseHintsEnabled = true;
+      });
+      _resetIdleSpeechTimer();
       _resetIdleTimer();
     });
-  }
-
-  // ── Camera ─────────────────────────────────────────────────────────────────
-
-  Future<void> _initCamera() async {
-    try {
-      final cameras = await availableCameras();
-      if (cameras.isEmpty) return;
-
-      final front = cameras.firstWhere(
-        (c) => c.lensDirection == CameraLensDirection.front,
-        orElse: () => cameras.first,
-      );
-
-      final controller = CameraController(
-        front,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.yuv420,
-      );
-
-      await controller.initialize();
-
-      if (!mounted) {
-        controller.dispose();
-        return;
-      }
-
-      setState(() {
-        _cameraController = controller;
-        _cameraReady = true;
-      });
-    } catch (e) {
-      // Camera unavailable (emulator, permissions denied, etc.) — keep black bg
-      debugPrint('ActiveExerciseScreen camera init failed: $e');
-    }
-  }
-
-  /// Full-screen cover-fill camera preview.
-  Widget _buildCameraPreview() {
-    final controller = _cameraController!;
-    // previewSize reflects sensor orientation (landscape).
-    // Swap width/height so FittedBox scales correctly in portrait.
-    final preview = controller.value.previewSize ?? const Size(1, 1);
-    return SizedBox.expand(
-      child: FittedBox(
-        fit: BoxFit.cover,
-        child: SizedBox(
-          width: preview.height,
-          height: preview.width,
-          child: CameraPreview(controller),
-        ),
-      ),
-    );
   }
 
   // ── Rive callbacks ─────────────────────────────────────────────────────────
@@ -268,69 +225,169 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
     if (!mounted) return;
     final vm = _vm;
 
+    // ── Pose quality hint ──────────────────────────────────────────────────
+    // Hysteresis: bad < 0.5, good >= 0.7, neutral in between.
+    // Fires only on threshold crossings and only after the grace period.
+    if (_poseHintsEnabled && vm.poseQuality > 0.0) {
+      final newHint = vm.poseQuality < 0.5
+          ? _PoseHint.tooClose
+          : vm.poseQuality >= 0.7
+              ? _PoseHint.good
+              : _PoseHint.none;
+
+      if (newHint != _poseHint) {
+        final prev = _poseHint;
+        _poseHint = newHint;
+
+        if (newHint == _PoseHint.tooClose) {
+          // Camera lost the kid — pause idle speech (camera hint takes priority)
+          _idleSpeechTimer?.cancel();
+          _setMascotSpeech(
+            "I can't see you! Step back a bit 👀",
+            duration: const Duration(seconds: 4),
+          );
+        } else if (prev == _PoseHint.tooClose) {
+          // Camera recovered — restart idle speech with a fresh 5 s window
+          _resetIdleSpeechTimer();
+          if (newHint == _PoseHint.good) {
+            // Context-aware welcome-back message
+            final msg = vm.repCount == 0
+                ? "Now I can see you! Let's go! 💪"
+                : "I can see you again! Keep going! 🔥";
+            _setMascotSpeech(msg, duration: const Duration(seconds: 2));
+          }
+        }
+        // tooClose → none: timer already restarted above; no speech needed.
+        // none → good: subtle quality improvement, not worth interrupting.
+      }
+    }
+
     // ── Rep count changed ──────────────────────────────────────────────────
     if (vm.repCount != _prevRepCount) {
       _prevRepCount = vm.repCount;
       setState(() => _floatingPlusGen++);
 
-      // Reset idle watch whenever a rep lands
+      // Reset both timers — a real rep just happened
       _resetIdleTimer();
+      _resetIdleSpeechTimer();
 
-      // Mascot: celebrate every 3rd rep (cooldown prevents spam)
       _mascotRepCount++;
-      if (_mascotRepCount % 3 == 0) {
-        _toCelebrating();
-      }
+      // Mascot: celebrate every 3rd rep
+      if (_mascotRepCount % 3 == 0) _toCelebrating();
 
-      // Mascot: strong encouragement at ≥80 % (fires once only)
-      final threshold80 = (vm.targetReps * 0.8).ceil();
-      if (!_mascotNearEndFired &&
-          vm.repCount >= threshold80 &&
-          vm.repCount < vm.targetReps) {
-        _mascotNearEndFired = true;
-        _toNearCompletion();
-      }
+      // ── Milestone speech (highest priority, overrides rep message) ────────
+      final t50 = (vm.targetReps * 0.5).ceil();
+      final t80 = (vm.targetReps * 0.8).ceil();
+      final t90 = (vm.targetReps * 0.9).ceil();
 
-      // UI + game intensity at ≥ 90 %
-      final threshold90 = (vm.targetReps * 0.9).ceil();
-      if (!_alreadyShownAlmost &&
-          vm.repCount >= threshold90 &&
-          vm.repCount < vm.targetReps) {
+      if (!_alreadyShownAlmost && vm.repCount >= t90 && vm.repCount < vm.targetReps) {
+        // ≥90 % — final push + game intensity
         _alreadyShownAlmost = true;
         setState(() => _isGameIntense = true);
-        _setMascotSpeech('Almost there! 🔥',
-            duration: const Duration(milliseconds: 2200));
+        _setMascotSpeech('Almost there! Last ones! 🔥',
+            duration: const Duration(milliseconds: 2500));
+
+      } else if (!_mascotNearEndFired && vm.repCount >= t80 && vm.repCount < vm.targetReps) {
+        // ≥80 % — near completion animation + speech
+        _mascotNearEndFired = true;
+        _toNearCompletion();
+        _setMascotSpeech("You're SO close! Keep it up! 🔥",
+            duration: const Duration(seconds: 2));
+
+      } else if (!_halfwayFired && vm.repCount >= t50) {
+        // 50 % — halfway milestone
+        _halfwayFired = true;
+        _setMascotSpeech('Halfway there! Keep going! 🚀',
+            duration: const Duration(seconds: 2));
+
+      } else {
+        // Regular rep — show rotating celebration
+        // Skip if the camera-position hint is currently dominating
+        if (_poseHint != _PoseHint.tooClose) {
+          _setMascotSpeech(
+            _kRepMessages[_repMessageIndex % _kRepMessages.length],
+            duration: const Duration(milliseconds: 1800),
+          );
+          _repMessageIndex++;
+        }
       }
     }
 
     // ── Session completed ──────────────────────────────────────────────────
     if (vm.sessionState == FitnessSessionState.completed && !_navigated) {
       _navigated = true;
-      _feedbackTimer?.cancel();
+      _idleSpeechTimer?.cancel();
       _mascotSpeechTimer?.cancel();
-      _triggerCompletionSequence(); // cancels idle timers, runs happy→cookie→flash
+      _triggerCompletionSequence();
     }
   }
 
-  // ── Screen logic ───────────────────────────────────────────────────────────
+  // ── Idle speech ────────────────────────────────────────────────────────────
 
-  void _cycleFeedback() {
+  /// Starts (or restarts) the idle-speech countdown.
+  /// Called at session start and after every real rep.
+  void _resetIdleSpeechTimer() {
+    _idleSpeechTimer?.cancel();
+    // First idle message after 5 s of silence
+    _idleSpeechTimer = Timer(const Duration(seconds: 5), _onIdleSpeech);
+  }
+
+  void _onIdleSpeech() {
     if (!mounted) return;
-    final msg = _kFeedbackMessages[_feedbackIndex % _kFeedbackMessages.length];
-    _feedbackIndex++;
-    _setMascotSpeech(msg);
-    _feedbackTimer = Timer(const Duration(seconds: 4), _cycleFeedback);
+
+    String msg;
+    Duration dur;
+
+    if (_poseHint == _PoseHint.tooClose) {
+      // Camera still struggling — reinforce positioning.
+      // (Idle timer was supposed to be paused, but this handles the edge case
+      // where quality degraded between resets.)
+      const msgs = [
+        "I still can't see you well! Move back 👀",
+        "I need to see your arms and legs! 📷",
+        "Step a bit further from the camera 👀",
+      ];
+      msg = msgs[_idleMessageIndex % msgs.length];
+      dur = const Duration(seconds: 4);
+
+    } else if (_vm.repCount == 0) {
+      // Camera sees the kid but they haven't started a single rep yet.
+      const msgs = [
+        "Come on! Let's start! 💪",
+        "I'm waiting for you! ⭐",
+        "Show me your first move! 🔥",
+        "You can do it! Just go! 🚀",
+      ];
+      msg = msgs[_idleMessageIndex % msgs.length];
+      dur = const Duration(seconds: 3);
+
+    } else {
+      // Had reps before but is now paused mid-session.
+      const msgs = [
+        "Don't stop now! Keep going! 💪",
+        "You were doing great! Come back! ⭐",
+        "Almost there, don't give up! 🌟",
+        "One more! You've got this! 🔥",
+      ];
+      msg = msgs[_idleMessageIndex % msgs.length];
+      dur = const Duration(seconds: 3);
+    }
+
+    _idleMessageIndex++;
+    _setMascotSpeech(msg, duration: dur);
+    // Re-arm: every 7 s while idle
+    _idleSpeechTimer = Timer(const Duration(seconds: 7), _onIdleSpeech);
   }
 
   @override
   void dispose() {
     _vm.removeListener(_onVmChanged);
-    _feedbackTimer?.cancel();
+    _vm.stopNativeListening();
+    _idleSpeechTimer?.cancel();
     _mascotSpeechTimer?.cancel();
     _idleWatchTimer?.cancel();
     _mascotReturnIdleTimer?.cancel();
     _mascotLoader.dispose();
-    _cameraController?.dispose();
     super.dispose();
   }
 
@@ -361,10 +418,15 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
         body: Stack(
           children: [
 
-            // ── [0] Camera — full screen bottom layer ─────────────────────
+            // ── [0] Camera — native PlatformView (CameraX + MediaPipe) ──────
             Positioned.fill(
-              child: _cameraReady
-                  ? _buildCameraPreview()
+              child: Platform.isAndroid
+                  ? AndroidView(
+                      viewType: 'pose_camera_view',
+                      layoutDirection: TextDirection.ltr,
+                      creationParams: {'exerciseId': exercise.id},
+                      creationParamsCodec: const StandardMessageCodec(),
+                    )
                   : const ColoredBox(color: Colors.black),
             ),
 

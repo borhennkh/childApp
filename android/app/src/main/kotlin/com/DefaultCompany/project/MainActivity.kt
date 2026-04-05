@@ -8,16 +8,24 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
 
     companion object {
+        // Existing hand-tracking channels (magic draw feature)
         private const val CONTROL_CHANNEL = "magic_draw/control"
         private const val COORD_CHANNEL   = "magic_draw/coordinates"
+
+        // Fitness / pose detection channel (Phase A+)
+        private const val FITNESS_EVENTS_CHANNEL = "com.smartscreens/fitness_events"
+        private const val FITNESS_VIEW_TYPE      = "pose_camera_view"
     }
 
     private var handTrackingManager: HandTrackingManager? = null
 
+    // EventSink set when Flutter is listening to fitness_events
+    private var fitnessEventSink: EventChannel.EventSink? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // ── EventChannel: streams normalised fingertip coordinates ──────────
+        // ── Existing: hand-tracking EventChannel ────────────────────────────
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, COORD_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(args: Any?, sink: EventChannel.EventSink) {
@@ -28,7 +36,7 @@ class MainActivity : FlutterActivity() {
                 }
             })
 
-        // ── MethodChannel: start / stop the tracking pipeline ───────────────
+        // ── Existing: hand-tracking MethodChannel ────────────────────────────
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CONTROL_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -46,6 +54,24 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // ── Fitness: EventChannel for pose quality events ─────────────────────
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, FITNESS_EVENTS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(args: Any?, sink: EventChannel.EventSink) {
+                    fitnessEventSink = sink
+                }
+                override fun onCancel(args: Any?) {
+                    fitnessEventSink = null
+                }
+            })
+
+        // ── Fitness: PlatformView factory for pose camera ─────────────────────
+        flutterEngine.platformViewsController.registry
+            .registerViewFactory(
+                FITNESS_VIEW_TYPE,
+                PoseCameraViewFactory(this) { fitnessEventSink }
+            )
     }
 
     override fun onDestroy() {
@@ -53,4 +79,3 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 }
-

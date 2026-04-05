@@ -10,7 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/animations/character_animation_controller.dart';
 import '../../../../core/widgets/orson_peek_overlay.dart';
-import '../../../fitness/presentation/screens/exercise_tutorial_screen.dart';
+import '../../../fitness/presentation/screens/exercise_picker_screen.dart';
 import '../../../fitness/presentation/view_models/fitness_view_model.dart';
 import 'package:provider/provider.dart';
 
@@ -203,10 +203,16 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     _ctaPulseCtrl.dispose();
     _enchantCtrl.dispose();
     _flashCtrl.dispose();
-    _coordSub?.cancel();
-    _controlChannel.invokeMethod<void>('stop').catchError((_) {});
+    _stopTracking();
     _characterController.dispose();
     super.dispose();
+  }
+
+  /// Cancels the coordinate subscription and tells native to release the camera.
+  void _stopTracking() {
+    _coordSub?.cancel();
+    _coordSub = null;
+    _controlChannel.invokeMethod<void>('stop').catchError((_) {});
   }
 
   Future<void> _startTracking() async {
@@ -1212,6 +1218,9 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     await Future.delayed(const Duration(milliseconds: 160));
     if (!mounted) return;
 
+    // Release camera before entering result screen — sport screens need it.
+    _stopTracking();
+
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 500),
@@ -1222,6 +1231,9 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
             _MagicResultScreen(snapshot: snapshot, prompt: null),
       ),
     );
+
+    // Returned to draw screen — restart hand tracking.
+    if (mounted) _startTracking();
 
     _resetTransformState();
   }
@@ -3856,13 +3868,10 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
                             _DrawingCompletionCta(
                               onTap: () {
                                 HapticFeedback.mediumImpact();
-                                context
-                                    .read<FitnessViewModel>()
-                                    .prepareSession();
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) =>
-                                        const ExerciseTutorialScreen(),
+                                        const ExercisePickerScreen(),
                                   ),
                                 );
                               },
