@@ -53,6 +53,8 @@ dependencies:
   # JSON serialization
   json_annotation: ^4.8.1
   wakelock_plus: ^1.4.0
+  audioplayers: ^6.0.0
+  camera: ^0.11.0
 
 
 dev_dependencies:
@@ -84,6 +86,7 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/mascots.riv
+    - lib/assets/sounds/
     - assets/images/
     - lib/assets/
     - lib/assets/backgrounds/day/

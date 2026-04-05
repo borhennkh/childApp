@@ -10,6 +10,9 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/animations/character_animation_controller.dart';
 import '../../../../core/widgets/orson_peek_overlay.dart';
+import '../../../fitness/presentation/screens/exercise_tutorial_screen.dart';
+import '../../../fitness/presentation/view_models/fitness_view_model.dart';
+import 'package:provider/provider.dart';
 
 class _PortalTokens {
   const _PortalTokens._();
@@ -139,7 +142,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   late final AnimationController _starCtrl;
   late final AnimationController _ctaPulseCtrl;
-  late final AnimationController _transformCtrl;
+  late final AnimationController _enchantCtrl;
+  late final AnimationController _flashCtrl;
 
   final GlobalKey _canvasKey = GlobalKey();
   Rect? _canvasRect;
@@ -175,9 +179,14 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       duration: const Duration(milliseconds: 1800),
     )..repeat();
 
-    _transformCtrl = AnimationController(
+    _enchantCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2100),
+      duration: const Duration(milliseconds: 3200),
+    );
+
+    _flashCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 400),
     );
 
     // Character companion — idle-peek behaviour.
@@ -192,7 +201,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     WakelockPlus.disable();
     _starCtrl.dispose();
     _ctaPulseCtrl.dispose();
-    _transformCtrl.dispose();
+    _enchantCtrl.dispose();
+    _flashCtrl.dispose();
     _coordSub?.cancel();
     _controlChannel.invokeMethod<void>('stop').catchError((_) {});
     _characterController.dispose();
@@ -1007,28 +1017,10 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     required bool isErasing,
     required int extendedFingersCount,
   }) {
-    final pinchText = pinchRatio.isNaN ? 'NaN' : pinchRatio.toStringAsFixed(3);
-    final s = (double v) => v.toStringAsFixed(1);
-
-    debugPrint(
-      'DRAW_FRAME '
-      'idx=${s(indexStrength)} mid=${s(middleStrength)} '
-      'rng=${s(ringStrength)} pky=${s(pinkyStrength)} '
-      'indexDominant=$indexDominant '
-      'indexExtended=$indexExtended '
-      'thumbExtended=$thumbExtended '
-      'extendedFingersCount=$extendedFingersCount '
-      'pinchRatio=$pinchText pinchClosed=$pinchClosed '
-      'drawCondition=$drawCondition '
-      'hardInvalid=$hardInvalidCondition '
-      'isDrawing=$_isDrawing '
-      'isErasing=$isErasing '
-      'buf=$_invalidFrameCount',
-    );
+    // Per-frame draw diagnostics intentionally removed (was flooding console).
   }
 
   void _onTouchStart(Offset position) {
-    debugPrint("TOUCH START at $position");
     // Any touch = user is active → hide character + reset idle timer.
     _characterController.onUserInteraction();
     setState(() {
@@ -1152,9 +1144,19 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   List<_TransformSpark> _buildTransformSparks(List<_DrawableShape> shapes) {
     final anchors = <Offset>[];
     for (final shape in shapes) {
+      // Collect midpoints of each contiguous stroke segment
+      Offset? segStart;
       for (final point in shape.points) {
-        if (point != null) {
-          anchors.add(point + shape.offset);
+        if (point == null) {
+          segStart = null;
+          continue;
+        }
+        final worldPoint = point + shape.offset;
+        if (segStart == null) {
+          segStart = worldPoint;
+        } else {
+          anchors.add((segStart + worldPoint) / 2);
+          segStart = worldPoint;
         }
       }
     }
@@ -1169,7 +1171,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       Color(0xFFFFFFFF),
     ];
 
-    final count = min(anchors.length, 96);
+    final count = min(anchors.length, 60);
     return List.generate(count, (index) {
       final angle = _rng.nextDouble() * 2 * pi;
       final distance = 6 + _rng.nextDouble() * 28;
@@ -1201,24 +1203,38 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       _transformSparks = _buildTransformSparks(snapshot.shapes);
     });
 
-    await _transformCtrl.forward(from: 0);
+    // Single controller drives all three phases: enchant → burst → dissolve
+    await _enchantCtrl.forward(from: 0);
     if (!mounted) return;
 
-    setState(() {
-      _isTransforming = false;
-    });
+    // Flash peaks at 160ms — navigate at peak so the seam is hidden
+    unawaited(_flashCtrl.forward(from: 0));
+    await Future.delayed(const Duration(milliseconds: 160));
+    if (!mounted) return;
 
     await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) =>
-            _BeforeAfterRevealScreen(snapshot: snapshot, prompt: null),
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 500),
+        reverseTransitionDuration: Duration.zero,
+        // No route chrome — only the Hero animates
+        transitionsBuilder: (_, __, ___, child) => child,
+        pageBuilder: (_, __, ___) =>
+            _MagicResultScreen(snapshot: snapshot, prompt: null),
       ),
     );
 
+    _resetTransformState();
+  }
+
+  void _resetTransformState() {
     if (!mounted) return;
+    _enchantCtrl.stop();
+    _flashCtrl.stop();
     setState(() {
-      _transformCtrl.value = 0;
+      _enchantCtrl.value = 0;
+      _flashCtrl.value = 0;
       _transformSparks = [];
+      _isTransforming = false;
     });
   }
 
@@ -1288,7 +1304,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     );
   }
 
-  Widget _buildCanvasArea(double transformProgress) {
+  Widget _buildCanvasArea(double enchantProgress) {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(34),
@@ -1394,7 +1410,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                 key: _canvasKey,
                 color: Colors.transparent,
                 child: AnimatedBuilder(
-                  animation: _transformCtrl,
+                  animation: _enchantCtrl,
                   builder: (context, _) {
                     return CustomPaint(
                       painter: _SketchCanvasPainter(
@@ -1413,7 +1429,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                             : _GestureMode.idle,
                         eraseCenter: _eraseCenter,
                         eraseRadius: _eraseRadius,
-                        transformProgress: transformProgress,
+                        enchantProgress: enchantProgress,
                         transformSparks: _transformSparks,
                         drawParticles: const <_DrawingParticle>[],
                       ),
@@ -1464,6 +1480,24 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                   ),
                 ),
               ),
+            // Canvas-scoped flash — covers the navigation seam
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _flashCtrl,
+                  builder: (_, __) {
+                    final t = _flashCtrl.value;
+                    final opacity = t < 0.4
+                        ? (t / 0.4)
+                        : ((1.0 - t) / 0.6).clamp(0.0, 1.0);
+                    if (opacity < 0.01) return const SizedBox.shrink();
+                    return ColoredBox(
+                      color: Color.fromRGBO(255, 255, 255, opacity),
+                    );
+                  },
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -1882,7 +1916,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   @override
   Widget build(BuildContext context) {
     _scheduleCanvasRectUpdate();
-    final transformProgress = _isTransforming ? _transformCtrl.value : 0.0;
+    final enchantProgress = _isTransforming ? _enchantCtrl.value : 0.0;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -1907,7 +1941,47 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                     children: [
                       SizedBox(
                         height: whiteboardHeight,
-                        child: _buildCanvasArea(transformProgress),
+                        child: Hero(
+                          tag: 'magic_canvas',
+                          // Show the canvas surface expanding during flight so
+                          // the reveal-delayed destination doesn't leave a void
+                          flightShuttleBuilder: (_, __, ___, ____, _____) {
+                            return Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(34),
+                                gradient: const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    _PortalTokens.portalFrameA,
+                                    _PortalTokens.portalFrameB,
+                                  ],
+                                ),
+                                border: Border.all(
+                                  color: _PortalTokens.portalStroke.withOpacity(0.55),
+                                  width: 1.4,
+                                ),
+                              ),
+                              padding: const EdgeInsets.all(6),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(28),
+                                child: const DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        _PortalTokens.canvasPaperTop,
+                                        _PortalTokens.canvasPaperBottom,
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                          child: _buildCanvasArea(enchantProgress),
+                        ),
                       ),
                       SizedBox(
                         height: controlsHeight,
@@ -1929,20 +2003,6 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
               isVisible: _characterController.isVisible,
             ),
           ),
-          if (_isTransforming)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: AnimatedBuilder(
-                  animation: _transformCtrl,
-                  builder: (context, _) {
-                    return _MagicTransformationOverlay(
-                      progress: _transformCtrl.value,
-                      canvasRect: _canvasRect,
-                    );
-                  },
-                ),
-              ),
-            ),
         ],
       ),
     );
@@ -2251,6 +2311,64 @@ class _CosmicDustPainter extends CustomPainter {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _SettlePainter extends CustomPainter {
+  _SettlePainter({required this.progress});
+  final double progress; // 0→1, single shot (700ms — absorbs afterglow + settle)
+
+  // Eight fixed spark seeds — first 3 are the old afterglow positions, rest settle
+  static const _sparks = [
+    Offset(0.36, 0.20),
+    Offset(0.64, 0.32),
+    Offset(0.50, 0.52),
+    Offset(0.20, 0.30),
+    Offset(0.45, 0.15),
+    Offset(0.70, 0.45),
+    Offset(0.30, 0.65),
+    Offset(0.80, 0.25),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // easeOut curve produces the "slowdown" feel — motion decelerates to rest
+    final t = Curves.easeOut.transform(progress);
+    final fade = 1.0 - t; // opacity envelope: full at start, zero at end
+
+    // Soft ambient glow that dims to nothing as content settles
+    final rect = Rect.fromLTWH(0, 0, size.width, size.height);
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          center: Alignment.center,
+          radius: 0.75,
+          colors: [
+            AppTheme.accentAmber.withOpacity((0.08 * fade).clamp(0.0, 1.0)),
+            Colors.transparent,
+          ],
+        ).createShader(rect),
+    );
+
+    // Ambient sparkles — each drifts up 16 px then fades; easeOut slows them
+    final sparkPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..color = AppTheme.accentAmber.withOpacity(0.55 * fade);
+    for (final s in _sparks) {
+      canvas.drawCircle(
+        Offset(size.width * s.dx, size.height * s.dy - t * 16.0),
+        1.8,
+        sparkPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SettlePainter old) => old.progress != progress;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 class _CanvasSparklePainter extends CustomPainter {
   _CanvasSparklePainter({required this.progress});
   final double progress;
@@ -2342,7 +2460,7 @@ class _SketchCanvasPainter extends CustomPainter {
     required this.landmarks,
     required this.drawColor,
     required this.gestureMode,
-    required this.transformProgress,
+    required this.enchantProgress,
     required this.transformSparks,
     required this.drawParticles,
     this.selectedShape,
@@ -2358,7 +2476,7 @@ class _SketchCanvasPainter extends CustomPainter {
   final _GestureMode gestureMode;
   final Offset? eraseCenter;
   final double eraseRadius;
-  final double transformProgress;
+  final double enchantProgress;
   final List<_TransformSpark> transformSparks;
   final List<_DrawingParticle> drawParticles;
 
@@ -2442,8 +2560,8 @@ class _SketchCanvasPainter extends CustomPainter {
     _drawActiveStroke(canvas);
     _drawDrawingParticles(canvas);
 
-    if (transformProgress > 0) {
-      _drawTransformGlow(canvas);
+    if (enchantProgress > 0) {
+      _drawEnchantGlow(canvas);
       _drawTransformSparks(canvas);
     }
 
@@ -2478,16 +2596,22 @@ class _SketchCanvasPainter extends CustomPainter {
   }
 
   void _drawCompletedShapes(Canvas canvas) {
+    // Phase 3 (0.75→1.0): strokes dissolve into sparks
+    final strokeOpacity = enchantProgress > 0.75
+        ? 1.0 - ((enchantProgress - 0.75) / 0.25).clamp(0.0, 1.0)
+        : 1.0;
+
     for (final shape in shapes) {
       canvas.save();
       canvas.translate(shape.offset.dx, shape.offset.dy);
 
       if (shape == selectedShape) {
+        _selectionPaint.color = const Color(0xFFA47DFF).withOpacity(0.40 * strokeOpacity);
         _renderPath(canvas, shape.points, _selectionPaint);
       }
 
-      _strokeCore.color = shape.color.strokeColor;
-      _strokeGlow.color = shape.color.glowColor;
+      _strokeCore.color = shape.color.strokeColor.withOpacity(strokeOpacity);
+      _strokeGlow.color = shape.color.glowColor.withOpacity(strokeOpacity);
       _renderPath(canvas, shape.points, _strokeGlow);
       _renderPath(canvas, shape.points, _strokeCore);
       canvas.restore();
@@ -2517,11 +2641,24 @@ class _SketchCanvasPainter extends CustomPainter {
     }
   }
 
-  void _drawTransformGlow(Canvas canvas) {
-    final pulse = 0.5 + 0.5 * sin(transformProgress * pi * 6);
+  void _drawEnchantGlow(Canvas canvas) {
+    // Phase 1 (0.0→0.40): strokes glow gold, electricity pulse grows
+    // Phase 2 (0.40→0.75): glow holds while sparks emerge
+    // Phase 3 (0.75→1.0): glow fades with strokes
+    final phase1 = (enchantProgress / 0.40).clamp(0.0, 1.0);
+    final phase3Fade = enchantProgress > 0.75
+        ? 1.0 - ((enchantProgress - 0.75) / 0.25).clamp(0.0, 1.0)
+        : 1.0;
+    final glowIntensity = phase1 * phase3Fade;
+
+    if (glowIntensity < 0.01) return;
+
+    // Gold glow overlay on strokes
+    final pulse = 0.5 + 0.5 * sin(enchantProgress * pi * 5);
     _transformGlow
-      ..strokeWidth = 7 + pulse * 3
-      ..color = const Color(0xFFBFA8FF).withOpacity(0.12 + 0.28 * pulse);
+      ..strokeWidth = 10 + pulse * 6
+      ..color = _PortalTokens.goldSpark.withOpacity(
+          (0.08 + 0.32 * glowIntensity * (0.7 + 0.3 * pulse)).clamp(0.0, 1.0));
 
     for (final shape in shapes) {
       canvas.save();
@@ -2533,16 +2670,47 @@ class _SketchCanvasPainter extends CustomPainter {
     if (activeStroke.isNotEmpty) {
       _renderPath(canvas, activeStroke, _transformGlow);
     }
+
+    // Phase 1 only: electricity pulse dot traveling along each stroke
+    if (enchantProgress < 0.40 && phase1 > 0.05) {
+      final dotPaint = Paint()
+        ..style = PaintingStyle.fill
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
+      for (final shape in shapes) {
+        final path = Path();
+        bool lifted = true;
+        for (final point in shape.points) {
+          final wp = point == null ? null : point + shape.offset;
+          if (wp == null) { lifted = true; continue; }
+          if (lifted) { path.moveTo(wp.dx, wp.dy); lifted = false; }
+          else { path.lineTo(wp.dx, wp.dy); }
+        }
+        for (final metric in path.computeMetrics()) {
+          if (metric.length < 1) continue;
+          final pos = metric.getTangentForOffset(phase1 * metric.length);
+          if (pos == null) continue;
+          dotPaint.color = Colors.white.withOpacity(0.75 * phase1);
+          canvas.drawCircle(pos.position, 4.5, dotPaint);
+        }
+      }
+    }
   }
 
   void _drawTransformSparks(Canvas canvas) {
-    final appear = ((transformProgress - 0.20) / 0.72).clamp(0.0, 1.0);
-    if (appear <= 0 || transformSparks.isEmpty) return;
+    // Sparks only appear during phase 2+ (enchantProgress ≥ 0.40)
+    if (enchantProgress < 0.40 || transformSparks.isEmpty) return;
+
+    // How far sparks have drifted from their anchors (0 at phase start → 1 at 0.75)
+    final appear = ((enchantProgress - 0.40) / 0.35).clamp(0.0, 1.0);
+    // Phase 3 fade: sparks dissolve together with strokes
+    final dissolveAlpha = enchantProgress > 0.75
+        ? 1.0 - ((enchantProgress - 0.75) / 0.25).clamp(0.0, 1.0)
+        : 1.0;
 
     for (final spark in transformSparks) {
       final localPulse =
-          0.5 + 0.5 * sin((transformProgress + spark.seed) * pi * 8);
-      final opacity = appear * (0.25 + 0.75 * localPulse);
+          0.5 + 0.5 * sin((enchantProgress + spark.seed) * pi * 8);
+      final opacity = appear * dissolveAlpha * (0.25 + 0.75 * localPulse);
       final radius = spark.size * (0.85 + 0.55 * localPulse);
       final position = spark.anchor + spark.drift * appear;
 
@@ -3199,125 +3367,8 @@ class _HandMagicHint extends StatelessWidget {
   }
 }
 
-class _MagicTransformationOverlay extends StatelessWidget {
-  const _MagicTransformationOverlay({
-    required this.progress,
-    required this.canvasRect,
-  });
-
-  final double progress;
-  final Rect? canvasRect;
-
-  @override
-  Widget build(BuildContext context) {
-    final darkOpacity =
-        Curves.easeOut.transform((progress / 0.24).clamp(0.0, 1.0)) * 0.64;
-    final pulse = 0.5 + 0.5 * sin(progress * pi * 7);
-
-    double? beamTop;
-    if (canvasRect != null && progress > 0.20 && progress < 0.85) {
-      final t = ((progress - 0.20) / 0.65).clamp(0.0, 1.0);
-      beamTop = canvasRect!.top + canvasRect!.height * t - 18;
-    }
-
-    return Stack(
-      children: [
-        Container(color: Colors.black.withOpacity(darkOpacity)),
-        if (canvasRect != null)
-          Positioned.fromRect(
-            rect: canvasRect!.inflate(10),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(36),
-                border: Border.all(
-                  color: const Color(
-                    0xFFCDBDFF,
-                  ).withOpacity(0.20 + 0.50 * pulse),
-                  width: 2.2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(
-                      0xFFCDBDFF,
-                    ).withOpacity(0.35 + 0.25 * pulse),
-                    blurRadius: 34,
-                    spreadRadius: 8,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        if (canvasRect != null && beamTop != null)
-          Positioned(
-            left: canvasRect!.left,
-            width: canvasRect!.width,
-            top: beamTop,
-            child: Container(
-              height: 36,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.white.withOpacity(0),
-                    const Color(0xFFD2C6FF).withOpacity(0.75),
-                    Colors.white.withOpacity(0),
-                  ],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFFD2C6FF).withOpacity(0.30),
-                    blurRadius: 20,
-                    spreadRadius: 4,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        Positioned(
-          bottom: 110,
-          left: 0,
-          right: 0,
-          child: Center(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF2A184D).withOpacity(0.82),
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                  color: Colors.white.withOpacity(0.35),
-                  width: 1,
-                ),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.auto_awesome_rounded,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                  SizedBox(width: 8),
-                  Text(
-                    'Brewing your magic creature...',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _BeforeAfterRevealScreen extends StatefulWidget {
-  const _BeforeAfterRevealScreen({
+class _MagicResultScreen extends StatefulWidget {
+  const _MagicResultScreen({
     required this.snapshot,
     required this.prompt,
   });
@@ -3326,14 +3377,17 @@ class _BeforeAfterRevealScreen extends StatefulWidget {
   final String? prompt;
 
   @override
-  State<_BeforeAfterRevealScreen> createState() =>
-      _BeforeAfterRevealScreenState();
+  State<_MagicResultScreen> createState() => _MagicResultScreenState();
 }
 
-class _BeforeAfterRevealScreenState extends State<_BeforeAfterRevealScreen>
+class _MagicResultScreenState extends State<_MagicResultScreen>
     with TickerProviderStateMixin {
   late final AnimationController _bgCtrl;
   late final AnimationController _revealCtrl;
+  late final AnimationController _flashFadeCtrl;
+  late final AnimationController _settleCtrl;
+  late final AnimationController _promptFadeCtrl;
+  late final AnimationController _promptPulseCtrl;
 
   @override
   void initState() {
@@ -3343,16 +3397,50 @@ class _BeforeAfterRevealScreenState extends State<_BeforeAfterRevealScreen>
       duration: const Duration(seconds: 6),
     )..repeat();
 
+    _flashFadeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    )..forward();
+
     _revealCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1300),
     )..forward();
+
+    _settleCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    );
+    _revealCtrl.addStatusListener((status) {
+      if (status == AnimationStatus.completed && mounted) {
+        _settleCtrl.forward();
+      }
+    });
+
+    _promptFadeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 400),
+    );
+    _promptPulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    );
+    _settleCtrl.addStatusListener((status) {
+      if (status == AnimationStatus.completed && mounted) {
+        _promptFadeCtrl.forward();
+        _promptPulseCtrl.repeat(reverse: true);
+      }
+    });
   }
 
   @override
   void dispose() {
     _bgCtrl.dispose();
     _revealCtrl.dispose();
+    _flashFadeCtrl.dispose();
+    _settleCtrl.dispose();
+    _promptFadeCtrl.dispose();
+    _promptPulseCtrl.dispose();
     super.dispose();
   }
 
@@ -3360,217 +3448,145 @@ class _BeforeAfterRevealScreenState extends State<_BeforeAfterRevealScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       body: Stack(
+        fit: StackFit.expand,
         children: [
           _MagicBackground(starAnim: _bgCtrl),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      _BubbleIconButton(
-                        icon: Icons.arrow_back_ios_new_rounded,
-                        onTap: () => Navigator.of(context).pop(),
+          Hero(
+            tag: 'magic_canvas',
+            child: Material(
+              color: Colors.transparent,
+              child: AnimatedBuilder(
+                animation: _revealCtrl,
+                builder: (context, _) {
+                  final progress = Curves.easeOutCubic.transform(
+                    _revealCtrl.value,
+                  );
+                  return Transform.scale(
+                    scale: 0.96 + progress * 0.04,
+                    child: Opacity(
+                      opacity: progress,
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              _PortalTokens.canvasPaperTop,
+                              _PortalTokens.canvasPaperBottom,
+                            ],
+                          ),
+                        ),
+                        child: CustomPaint(
+                          painter: _PreviewSketchPainter(
+                            shapes: widget.snapshot.shapes,
+                            magical: true,
+                            progress: progress,
+                          ),
+                          child: const SizedBox.expand(),
+                        ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(26),
-                            gradient: const LinearGradient(
-                              colors: [
-                                AppTheme.gradientStart,
-                                AppTheme.gradientEnd,
-                              ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          // Settle — sparkles drift to stillness, glow dims to nothing
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _settleCtrl,
+                builder: (_, __) {
+                  if (_settleCtrl.value < 0.01) return const SizedBox.shrink();
+                  return CustomPaint(
+                    painter: _SettlePainter(progress: _settleCtrl.value),
+                    child: const SizedBox.expand(),
+                  );
+                },
+              ),
+            ),
+          ),
+          // "Tap to continue" affordance — appears after all animations settle
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 94,
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_promptFadeCtrl, _promptPulseCtrl]),
+              builder: (_, __) {
+                if (_promptFadeCtrl.value < 0.01) return const SizedBox.shrink();
+                final fade = _promptFadeCtrl.value;
+                final pulse = _promptPulseCtrl.value; // 0→1→0 (reverse)
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    Navigator.of(context).push(
+                      PageRouteBuilder<void>(
+                        transitionDuration: const Duration(milliseconds: 400),
+                        reverseTransitionDuration: Duration.zero,
+                        transitionsBuilder: (_, animation, __, child) {
+                          return FadeTransition(opacity: animation, child: child);
+                        },
+                        pageBuilder: (_, __, ___) =>
+                            const _DrawingCompletionScreen(),
+                      ),
+                    );
+                  },
+                  child: Center(
+                    child: Opacity(
+                      opacity: fade,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 22,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(22),
+                          color: const Color(0x0AFFFFFF),
+                          border: Border.all(
+                            color: AppTheme.accentAmber.withOpacity(
+                              0.15 + pulse * 0.12,
                             ),
-                            border: Border.all(
-                              color: Colors.white.withOpacity(0.35),
-                              width: 1,
-                            ),
+                            width: 1,
                           ),
-                          child: const Center(
-                            child: Text(
-                              'Your Drawing Came Alive',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppTheme.accentAmber.withOpacity(
+                                0.08 + pulse * 0.12,
                               ),
+                              blurRadius: 12 + pulse * 8,
                             ),
+                          ],
+                        ),
+                        child: Text(
+                          'Tap to continue',
+                          style: TextStyle(
+                            color: Colors.white.withOpacity(0.60 + pulse * 0.20),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.8,
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Expanded(
-                    child: AnimatedBuilder(
-                      animation: _revealCtrl,
-                      builder: (context, _) {
-                        final progress = Curves.easeOutCubic.transform(
-                          _revealCtrl.value,
-                        );
-                        final slide = (1 - progress) * 24;
-
-                        return SingleChildScrollView(
-                          child: Transform.translate(
-                            offset: Offset(0, slide),
-                            child: Opacity(
-                              opacity: progress,
-                              child: Column(
-                                children: [
-                                  _PreviewCard(
-                                    title: 'Your Drawing',
-                                    subtitle:
-                                        widget.prompt ?? 'Original sketch',
-                                    shapes: widget.snapshot.shapes,
-                                    magical: false,
-                                    progress: progress,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Container(
-                                    width: 52,
-                                    height: 52,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: const Color(
-                                        0xFF7A58DD,
-                                      ).withOpacity(0.9),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: const Color(
-                                            0xFFAA91FF,
-                                          ).withOpacity(0.45),
-                                          blurRadius: 18,
-                                          spreadRadius: 2,
-                                        ),
-                                      ],
-                                    ),
-                                    child: const Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      color: Colors.white,
-                                      size: 34,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _PreviewCard(
-                                    title: 'AI Result',
-                                    subtitle: 'Magic version',
-                                    shapes: widget.snapshot.shapes,
-                                    magical: true,
-                                    progress: progress,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  _MagicActionButton(
-                    label: 'Keep Creating',
-                    subtitle: 'Draw another magical idea',
-                    enabled: true,
-                    pulse: _bgCtrl,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PreviewCard extends StatelessWidget {
-  const _PreviewCard({
-    required this.title,
-    required this.subtitle,
-    required this.shapes,
-    required this.magical,
-    required this.progress,
-  });
-
-  final String title;
-  final String subtitle;
-  final List<_DrawableShape> shapes;
-  final bool magical;
-  final double progress;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: magical
-              ? [
-                  AppTheme.gradientEnd.withOpacity(0.95),
-                  AppTheme.gradientStart.withOpacity(0.95),
-                ]
-              : [
-                  const Color(0xFF3D2A70).withOpacity(0.90),
-                  const Color(0xFF281C50).withOpacity(0.90),
-                ],
-        ),
-        border: Border.all(color: Colors.white.withOpacity(0.24), width: 1),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: TextStyle(
-              color: Colors.white.withOpacity(0.84),
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 10),
-          AspectRatio(
-            aspectRatio: 1.22,
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                gradient: const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0xFFFFFFFF), Color(0xFFF3EEFF)],
-                ),
-                border: Border.all(color: const Color(0xFFDED3FF), width: 1),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: CustomPaint(
-                  painter: _PreviewSketchPainter(
-                    shapes: shapes,
-                    magical: magical,
-                    progress: progress,
-                  ),
-                  child: const SizedBox.expand(),
-                ),
+          // Entry flash — fades 1→0 so the screen emerges from white
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _flashFadeCtrl,
+                builder: (_, __) {
+                  final opacity = 1.0 - _flashFadeCtrl.value;
+                  if (opacity < 0.01) return const SizedBox.shrink();
+                  return ColoredBox(
+                    color: Color.fromRGBO(255, 255, 255, opacity),
+                  );
+                },
               ),
             ),
           ),
@@ -3729,5 +3745,405 @@ class _PreviewSketchPainter extends CustomPainter {
     return oldDelegate.progress != progress ||
         oldDelegate.magical != magical ||
         oldDelegate.shapes != shapes;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DRAWING COMPLETION SCREEN
+// Same design language as the story completion screen, adapted for drawing.
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _DrawingCompletionScreen extends StatefulWidget {
+  const _DrawingCompletionScreen();
+
+  @override
+  State<_DrawingCompletionScreen> createState() =>
+      _DrawingCompletionScreenState();
+}
+
+class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    )..forward();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.of(context).size;
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          _MagicBackground(starAnim: _ctrl),
+          AnimatedBuilder(
+            animation: _ctrl,
+            builder: (_, __) {
+              final t =
+                  CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic)
+                      .value;
+              return Opacity(
+                opacity: t,
+                child: Transform.scale(
+                  scale: 0.88 + 0.12 * t,
+                  child: SafeArea(
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 30),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _DrawingStaggeredStars(parentCtrl: _ctrl),
+                            const SizedBox(height: 28),
+                            Text(
+                              'Great Job!',
+                              style: GoogleFonts.playfairDisplay(
+                                fontSize: 48,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                                height: 1.1,
+                                letterSpacing: 0.8,
+                                shadows: const [
+                                  Shadow(
+                                    color: Color(0xAAFFD07A),
+                                    blurRadius: 32,
+                                    offset: Offset(0, 5),
+                                  ),
+                                  Shadow(
+                                    color: Color(0x443B1ECE),
+                                    blurRadius: 60,
+                                  ),
+                                ],
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              'Your drawing came to life!',
+                              style: GoogleFonts.nunito(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.white80,
+                                letterSpacing: 0.2,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Up next: the sports challenge is waiting for you!',
+                              style: GoogleFonts.nunito(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                                color: AppTheme.white60,
+                                height: 1.55,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                            SizedBox(height: size.height * 0.062),
+                            _DrawingCompletionCta(
+                              onTap: () {
+                                HapticFeedback.mediumImpact();
+                                context
+                                    .read<FitnessViewModel>()
+                                    .prepareSession();
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const ExerciseTutorialScreen(),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STAGGERED STARS — three ⭐ with elastic pop-in, staggered by 220ms
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _DrawingStaggeredStars extends StatefulWidget {
+  final AnimationController parentCtrl;
+  const _DrawingStaggeredStars({required this.parentCtrl});
+
+  @override
+  State<_DrawingStaggeredStars> createState() => _DrawingStaggeredStarsState();
+}
+
+class _DrawingStaggeredStarsState extends State<_DrawingStaggeredStars>
+    with TickerProviderStateMixin {
+  final List<AnimationController> _ctrls = [];
+  final List<Animation<double>> _scales = [];
+
+  @override
+  void initState() {
+    super.initState();
+    for (int i = 0; i < 3; i++) {
+      final ctrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 550),
+      );
+      final scale = Tween<double>(begin: 0, end: 1).animate(
+        CurvedAnimation(parent: ctrl, curve: Curves.elasticOut),
+      );
+      _ctrls.add(ctrl);
+      _scales.add(scale);
+      Future.delayed(Duration(milliseconds: 180 + i * 220), () {
+        if (mounted) ctrl.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _ctrls) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: List.generate(3, (i) {
+        return AnimatedBuilder(
+          animation: _scales[i],
+          builder: (_, __) => Transform.scale(
+            scale: _scales[i].value,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                '⭐',
+                style: TextStyle(fontSize: 34 + i * 4.0),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CTA BUTTON — gold gradient, shimmer, press scale
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _DrawingCompletionCta extends StatefulWidget {
+  final VoidCallback onTap;
+  const _DrawingCompletionCta({required this.onTap});
+
+  @override
+  State<_DrawingCompletionCta> createState() => _DrawingCompletionCtaState();
+}
+
+class _DrawingCompletionCtaState extends State<_DrawingCompletionCta>
+    with SingleTickerProviderStateMixin {
+  bool _pressed = false;
+  late final AnimationController _shimmer;
+
+  @override
+  void initState() {
+    super.initState();
+    _shimmer = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _shimmer.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) {
+        setState(() => _pressed = false);
+        widget.onTap();
+      },
+      onTapCancel: () => setState(() => _pressed = false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.93 : 1.0,
+        duration: _pressed
+            ? const Duration(milliseconds: 70)
+            : const Duration(milliseconds: 400),
+        curve: _pressed ? Curves.easeIn : Curves.elasticOut,
+        child: AnimatedBuilder(
+          animation: _shimmer,
+          builder: (_, __) {
+            final sx = -1.1 + 2.3 * _shimmer.value;
+            return SizedBox(
+              height: 77.0,
+              child: Stack(
+                children: [
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    height: 70,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(38),
+                        color: const Color(0xFF7A3D00),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x55FFB84D),
+                            blurRadius: 36,
+                            spreadRadius: 2,
+                            offset: Offset(0, 8),
+                          ),
+                          BoxShadow(
+                            color: Color(0x303030AA),
+                            blurRadius: 20,
+                            spreadRadius: 0,
+                            offset: Offset(0, 16),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: 70,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(38),
+                      child: Stack(
+                        children: [
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment(-0.5, -1),
+                                end: Alignment(0.5, 1),
+                                stops: [0.0, 0.45, 1.0],
+                                colors: [
+                                  AppTheme.ctaGold,
+                                  AppTheme.ctaAmber,
+                                  AppTheme.ctaBurnt,
+                                ],
+                              ),
+                            ),
+                            child: SizedBox.expand(),
+                          ),
+                          const Positioned(
+                            bottom: 0,
+                            left: 0,
+                            right: 0,
+                            height: 20,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Color(0x00000000),
+                                    Color(0x28000000),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const Positioned(
+                            top: 7,
+                            left: 24,
+                            width: 110,
+                            height: 10,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius:
+                                    BorderRadius.all(Radius.circular(10)),
+                                gradient: LinearGradient(
+                                  colors: [
+                                    Color(0xAAFFFFFF),
+                                    Color(0x00FFFFFF),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: FractionalTranslation(
+                              translation: Offset(sx, 0),
+                              child: const FractionallySizedBox(
+                                widthFactor: 0.25,
+                                alignment: Alignment.centerLeft,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(colors: [
+                                      Color(0x00FFFFFF),
+                                      Color(0x3DFFFFFF),
+                                      Color(0x00FFFFFF),
+                                    ]),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Center(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text('⚽',
+                                    style: TextStyle(fontSize: 28)),
+                                const SizedBox(width: 12),
+                                Text(
+                                  "Let's Play!",
+                                  style: GoogleFonts.nunito(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w900,
+                                    color: const Color(0xFF3A1800),
+                                    letterSpacing: 0.4,
+                                    shadows: const [
+                                      Shadow(
+                                        color: Color(0x40FFFFFF),
+                                        blurRadius: 6,
+                                        offset: Offset(0, 1),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
   }
 }

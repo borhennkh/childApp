@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'app.dart';
 import 'core/api/dio_client.dart';
 import 'core/services/auth_service.dart';
+import 'features/fitness/presentation/view_models/fitness_view_model.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -21,6 +22,7 @@ void main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: authService),
+        ChangeNotifierProvider(create: (_) => FitnessViewModel()),
       ],
       child: const SmartChildhoodApp(),
     ),
