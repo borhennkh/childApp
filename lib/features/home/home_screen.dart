@@ -1,13 +1,10 @@
-import 'dart:math' as math;
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
-import '../draw/presentation/screens/magic_draw_screen.dart';
-import '../adventure_hub/daily_adventure_hub_screen.dart';
 
-/// Home page with Rive animated mascot character.
-/// Uses Data Binding (ViewModel) to fire triggers:
-/// anim_wave, anim_happy, anim_sad, anim_angry, anim_idle, etc.
+import '../adventure_hub/daily_adventure_hub_screen.dart';
+import 'mascot_controller.dart';
+import 'mascot_vfx.dart';
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -15,51 +12,47 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage>
-    with TickerProviderStateMixin {
+class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
+  // ── Rive file loader ──────────────────────────────────────────────────────
   late final FileLoader _fileLoader;
 
-  // ViewModel trigger references
-  ViewModelInstanceTrigger? _waveTrigger;
-  ViewModelInstanceTrigger? _happyTrigger;
-  ViewModelInstanceTrigger? _sadTrigger;
-  ViewModelInstanceTrigger? _angryTrigger;
-  ViewModelInstanceTrigger? _idleTrigger;
+  // ── Mascot brain ──────────────────────────────────────────────────────────
+  final MascotController _mascot = MascotController();
 
-  bool _triggersReady = false;
-  bool _isButtonPressed = false;
-
-  // ── Button idle animations ───────────────────────────────────────────────
-  late final AnimationController _floatCtrl;   // gentle up-down bob
-  late final AnimationController _glowCtrl;    // contact shadow pulse
-  late final AnimationController _shimmerCtrl; // highlight sweep
-
+  // ── Button idle animations ────────────────────────────────────────────────
+  late final AnimationController _floatCtrl;
+  late final AnimationController _glowCtrl;
+  late final AnimationController _shimmerCtrl;
   late final Animation<double> _floatAnim;
   late final Animation<double> _glowAnim;
+
+  bool _isButtonPressed = false;
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Lifecycle
+  // ─────────────────────────────────────────────────────────────────────────
 
   @override
   void initState() {
     super.initState();
+
     _fileLoader = FileLoader.fromAsset(
       'assets/mascots.riv',
       riveFactory: Factory.rive,
     );
 
-    // Float: 2.4 s gentle sine bob
     _floatCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2400),
     )..repeat(reverse: true);
     _floatAnim = CurvedAnimation(parent: _floatCtrl, curve: Curves.easeInOut);
 
-    // Glow pulse: 1.8 s shadow breathe
     _glowCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1800),
     )..repeat(reverse: true);
     _glowAnim = CurvedAnimation(parent: _glowCtrl, curve: Curves.easeInOut);
 
-    // Shimmer sweep: 3.2 s looping left→right gleam
     _shimmerCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3200),
@@ -68,6 +61,7 @@ class _HomePageState extends State<HomePage>
 
   @override
   void dispose() {
+    _mascot.dispose();
     _fileLoader.dispose();
     _floatCtrl.dispose();
     _glowCtrl.dispose();
@@ -75,75 +69,127 @@ class _HomePageState extends State<HomePage>
     super.dispose();
   }
 
-  /// Called when the RiveWidgetBuilder finishes loading.
-  /// Grabs ViewModel trigger references via Data Binding.
-  void _onRiveLoaded(RiveLoaded state) {
-    final vmi = state.viewModelInstance;
-    if (vmi == null) {
-      debugPrint('❌ No ViewModelInstance found');
-      return;
-    }
+  // ─────────────────────────────────────────────────────────────────────────
+  // Build
+  // ─────────────────────────────────────────────────────────────────────────
 
-    _waveTrigger = vmi.trigger('anim_wave');
-    _happyTrigger = vmi.trigger('anim_happy');
-    _sadTrigger = vmi.trigger('anim_sad');
-    _angryTrigger = vmi.trigger('anim_angry');
-    _idleTrigger = vmi.trigger('anim_idle');
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.of(context).size;
+    const mascotWidth = 322.0;
+    final mascotBottom = size.height * 0.35;
 
-    // Set FaceEmotion to Happy so the character always shows the happy face
-    final faceEmotion = vmi.enumerator('FaceEmotion');
-    if (faceEmotion != null) {
-      faceEmotion.value = 'Happy';
-      debugPrint('😊 FaceEmotion set to Happy');
-    } else {
-      debugPrint('⚠️ FaceEmotion property not found');
-    }
+    return Scaffold(
+      body: Stack(
+        children: [
+          // ── Background ─────────────────────────────────────────────────
+          Positioned.fill(
+            child: Image.asset(
+              'lib/assets/backgrounds/day/day_room_bg.png',
+              fit: BoxFit.fill,
+            ),
+          ),
 
-    _triggersReady = true;
+          // ── Mascot + VFX (aura behind, particles in front) ────────────
+          Positioned(
+            bottom: mascotBottom,
+            left: (size.width - mascotWidth) / 2,
+            child: MascotVfxLayer(
+              moodNotifier: _mascot.moodNotifier,
+              mascotSize:   mascotWidth,
+              child: GestureDetector(
+                onTap: _mascot.onTap,
+                child: RiveWidgetBuilder(
+                  fileLoader: _fileLoader,
+                  stateMachineSelector:
+                      const StateMachineNamed('Animations'),
+                  dataBind: const AutoBind(),
+                  onLoaded: _mascot.onRiveLoaded,
+                  builder: (context, state) {
+                    if (state is RiveLoaded) {
+                      return RiveWidget(
+                        controller: state.controller,
+                        fit: Fit.contain,
+                      );
+                    }
+                    return const Center(
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
 
-    debugPrint('✅ Rive ViewModel triggers loaded: '
-        'wave=${_waveTrigger != null}, '
-        'happy=${_happyTrigger != null}, '
-        'sad=${_sadTrigger != null}, '
-        'angry=${_angryTrigger != null}, '
-        'idle=${_idleTrigger != null}');
+          // ── Bottom carpet overlay ───────────────────────────────────────
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: size.height * 0.3,
+            child: Image.asset(
+              'lib/assets/backgrounds/day/day_bottom_carpet.png',
+              fit: BoxFit.cover,
+            ),
+          ),
 
-    // Auto-wave on first load, then return to idle
-    // Small delay to ensure state machine is fully ready
-    Future.delayed(const Duration(milliseconds: 100), () {
-      if (_waveTrigger != null) {
-        _waveTrigger!.trigger();
-        debugPrint('👋 Auto-triggered wave animation');
-        
-        // Return to idle after wave animation completes
-        Timer(const Duration(milliseconds: 2500), () {
-          _idleTrigger?.trigger();
-          debugPrint('🔄 Returned to idle after wave');
-        });
-      }
-    });
+          // ── Start Adventure button ──────────────────────────────────────
+          Positioned(
+            bottom: size.height * 0.09,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: GestureDetector(
+                onTapDown: (_) =>
+                    setState(() => _isButtonPressed = true),
+                onTapUp: (_) =>
+                    setState(() => _isButtonPressed = false),
+                onTapCancel: () =>
+                    setState(() => _isButtonPressed = false),
+                onTap: () {
+                  _mascot.onTap();
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const DailyAdventureHubScreen(),
+                    ),
+                  );
+                },
+                child: AnimatedScale(
+                  scale: _isButtonPressed ? 0.93 : 1.0,
+                  duration: _isButtonPressed
+                      ? const Duration(milliseconds: 95)
+                      : const Duration(milliseconds: 420),
+                  curve: _isButtonPressed
+                      ? Curves.easeIn
+                      : Curves.elasticOut,
+                  child: _buildAdventureButton(size),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // Adventure button widget
+  // ─────────────────────────────────────────────────────────────────────────
+
   Widget _buildAdventureButton(Size size) {
-    // buttonHeight = face height; depthSize = visible chunky bottom edge
     const double buttonHeight = 78.0;
     const double depthSize = 9.0;
 
     return AnimatedBuilder(
       animation: Listenable.merge([_floatAnim, _glowAnim, _shimmerCtrl]),
       builder: (context, _) {
-        // Float: ±6 px vertical bob
-        final floatOffset = -6.0 * _floatAnim.value;
-
-        // Glow: contact shadow opacity breathes 0.12 ↔ 0.26
-        final glowOpacity = 0.12 + 0.14 * _glowAnim.value;
-
-        // Glow: contact shadow blur grows 28 ↔ 44
-        final glowBlur = 28.0 + 16.0 * _glowAnim.value;
-
-        // Shimmer: gleam strip slides from left to right across the face
-        // _shimmerCtrl goes 0→1; keep it in a narrow -0.8→1.2 range
-        final shimmerX = -0.8 + 2.0 * _shimmerCtrl.value;
+        final floatOffset  = -6.0 * _floatAnim.value;
+        final glowOpacity  = 0.12 + 0.14 * _glowAnim.value;
+        final glowBlur     = 28.0 + 16.0 * _glowAnim.value;
+        final shimmerX     = -0.8 + 2.0 * _shimmerCtrl.value;
 
         return Transform.translate(
           offset: Offset(0, floatOffset),
@@ -152,7 +198,7 @@ class _HomePageState extends State<HomePage>
             height: buttonHeight + depthSize,
             child: Stack(
               children: [
-                // ── Carpet contact shadow (breathes with glow anim) ──────
+                // Contact shadow (breathes)
                 Positioned(
                   bottom: -6,
                   left: size.width * 0.04,
@@ -173,7 +219,7 @@ class _HomePageState extends State<HomePage>
                   ),
                 ),
 
-                // ── Bottom depth layer ───────────────────────────────────
+                // Depth layer (chunky bottom edge)
                 Positioned(
                   bottom: 0,
                   left: 0,
@@ -187,7 +233,6 @@ class _HomePageState extends State<HomePage>
                         BoxShadow(
                           color: const Color(0xFF1A6A9A).withOpacity(0.50),
                           blurRadius: 20,
-                          spreadRadius: 0,
                           offset: const Offset(0, 10),
                         ),
                         BoxShadow(
@@ -201,7 +246,7 @@ class _HomePageState extends State<HomePage>
                   ),
                 ),
 
-                // ── Button face ──────────────────────────────────────────
+                // Button face
                 Positioned(
                   top: 0,
                   left: 0,
@@ -225,7 +270,7 @@ class _HomePageState extends State<HomePage>
                       borderRadius: BorderRadius.circular(46),
                       child: Stack(
                         children: [
-                          // ── Bottom-edge inner darkening ────────────────
+                          // Bottom-edge inner darkening
                           Positioned(
                             bottom: 0,
                             left: 0,
@@ -249,9 +294,7 @@ class _HomePageState extends State<HomePage>
                             ),
                           ),
 
-                          // ── Shimmer sweep gleam ────────────────────────
-                          // A narrow warm-white bar slides across the face
-                          // using the animated shimmerX position.
+                          // Shimmer sweep
                           Positioned.fill(
                             child: FractionalTranslation(
                               translation: Offset(shimmerX, 0),
@@ -276,7 +319,7 @@ class _HomePageState extends State<HomePage>
                             ),
                           ),
 
-                          // ── Static top-left highlight gleam ───────────
+                          // Top-left highlight gleam
                           Positioned(
                             top: 7,
                             left: 14,
@@ -297,7 +340,7 @@ class _HomePageState extends State<HomePage>
                             ),
                           ),
 
-                          // ── Label + icon ───────────────────────────────
+                          // Label + icon
                           Center(
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -344,120 +387,6 @@ class _HomePageState extends State<HomePage>
           ),
         );
       },
-    );
-  }
-
-  void _fireEmotion(ViewModelInstanceTrigger? t) {
-    if (!_triggersReady || t == null) return;
-    t.trigger();
-    debugPrint('🎭 Fired trigger');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    
-    // Mascot sizing and positioning
-    final mascotWidth = 322.0; // 15% bigger (280 * 1.15)
-    final mascotBottom = size.height * 0.35; // Position on background's carpet
-
-    return Scaffold(
-      body: Stack(
-        children: [
-          // Background image - full screen (includes the room carpet)
-          Positioned.fill(
-            child: Image.asset(
-              'lib/assets/backgrounds/day/day_room_bg.png',
-              fit: BoxFit.fill,
-            ),
-          ),
-
-          // Mascot character - standing on the background's carpet
-          Positioned(
-            bottom: mascotBottom,
-            left: (size.width - mascotWidth) / 2,
-            child: GestureDetector(
-              onTap: () {
-                debugPrint('🖱️ Mascot tapped!');
-                _fireEmotion(_waveTrigger);
-              },
-              child: SizedBox(
-                width: mascotWidth,
-                height: mascotWidth,
-                child: RiveWidgetBuilder(
-                  fileLoader: _fileLoader,
-                  stateMachineSelector: const StateMachineNamed('Animations'),
-                  dataBind: const AutoBind(),
-                  onLoaded: _onRiveLoaded,
-                  builder: (context, state) {
-                    if (state is RiveLoaded) {
-                      return RiveWidget(
-                        controller: state.controller,
-                        fit: Fit.contain,
-                      );
-                    }
-                    return const Center(
-                      child: CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 2,
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ),
-
-          // Bottom carpet overlay - FIXED at bottom for button placement
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            height: size.height * 0.3,
-            child: Image.asset(
-              'lib/assets/backgrounds/day/day_bottom_carpet.png',
-              fit: BoxFit.cover,
-            ),
-          ),
-
-          // Start Adventure button — rests on the oval carpet
-          Positioned(
-            bottom: size.height * 0.09,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: GestureDetector(
-                onTapDown: (_) =>
-                    setState(() => _isButtonPressed = true),
-                onTapUp: (_) =>
-                    setState(() => _isButtonPressed = false),
-                onTapCancel: () =>
-                    setState(() => _isButtonPressed = false),
-                onTap: () {
-                  debugPrint('🎮 Start Adventure tapped!');
-                  _fireEmotion(_happyTrigger);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const DailyAdventureHubScreen(),
-                    ),
-                  );
-                },
-                child: AnimatedScale(
-                  scale: _isButtonPressed ? 0.93 : 1.0,
-                  // Quick snap down; elastic spring back on release
-                  duration: _isButtonPressed
-                      ? const Duration(milliseconds: 95)
-                      : const Duration(milliseconds: 420),
-                  curve: _isButtonPressed
-                      ? Curves.easeIn
-                      : Curves.elasticOut,
-                  child: _buildAdventureButton(size),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
