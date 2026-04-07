@@ -86,6 +86,7 @@ flutter:
   assets:
     - assets/mascots.riv
     - lib/assets/sounds/
+    - lib/assets/sounds/mascot/
     - assets/images/
     - lib/assets/
     - lib/assets/backgrounds/day/

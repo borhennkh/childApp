@@ -12,7 +12,8 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
+class _HomePageState extends State<HomePage>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   // ── Rive file loader ──────────────────────────────────────────────────────
   late final FileLoader _fileLoader;
 
@@ -35,6 +36,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _fileLoader = FileLoader.fromAsset(
       'assets/mascots.riv',
@@ -60,7 +62,33 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Decode both background images into Flutter's image cache so they're
+    // ready instantly on first paint and on every return from a sub-screen.
+    precacheImage(
+      const AssetImage('lib/assets/backgrounds/day/day_room_bg.png'),
+      context,
+    );
+    precacheImage(
+      const AssetImage('lib/assets/backgrounds/day/day_bottom_carpet.png'),
+      context,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _mascot.pause();
+    } else if (state == AppLifecycleState.resumed) {
+      _mascot.resume();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _mascot.dispose();
     _fileLoader.dispose();
     _floatCtrl.dispose();
@@ -80,6 +108,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     final mascotBottom = size.height * 0.35;
 
     return Scaffold(
+      // Matches the dominant sky color of day_room_bg.png —
+      // prevents a white flash if the image takes one frame to appear.
+      backgroundColor: const Color(0xFF87CEEB),
       body: Stack(
         children: [
           // ── Background ─────────────────────────────────────────────────

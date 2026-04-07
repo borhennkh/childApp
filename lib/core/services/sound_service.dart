@@ -66,6 +66,13 @@ class SoundService {
     }
   }
 
+  /// Stop the SFX player immediately (call when app goes to background).
+  Future<void> stopSfx() async {
+    try {
+      await _sfxPlayer.stop();
+    } catch (_) {}
+  }
+
   /// Stop the main player immediately (call from dispose when leaving a screen
   /// that started a main sound, e.g. countdown screen).
   Future<void> stopMain() async {
