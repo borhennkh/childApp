@@ -92,6 +92,7 @@ class MascotController {
   bool _isReady     = false;
   bool _isAnimating = false;
   bool _disposed    = false;
+  bool _paused      = false;
 
   // ── Interaction tracking ──────────────────────────────────────────────────
 
@@ -209,6 +210,7 @@ class MascotController {
 
   /// Call when the app goes to background — stops timer and audio.
   void pause() {
+    _paused = true;
     _brainTimer?.cancel();
     _brainTimer = null;
     SoundService.instance.stopSfx();
@@ -219,6 +221,7 @@ class MascotController {
   /// user has been inactive for however long the app was backgrounded.
   void resume() {
     if (!_isReady || _disposed) return;
+    _paused          = false;
     _lastInteraction = DateTime.now();
     _lastBlink       = DateTime.now();
     _scheduleBrainTick();
@@ -359,21 +362,21 @@ class MascotController {
     required String face,
     required TriggerSource source,
   }) async {
-    if (_isAnimating || trigger == null || _disposed) return;
+    if (_isAnimating || trigger == null || _disposed || _paused) return;
     _isAnimating = true;
     _faceEmotion?.value = face;
     trigger.trigger();
     _handleSound(source, _sfxMap[trigger]);
     await Future.delayed(Duration(milliseconds: ms));
-    _syncFace();
     _isAnimating = false;
+    if (!_disposed) _syncFace();
   }
 
   Future<void> _playChain(List<_AnimStep> steps) async {
-    if (_isAnimating || _disposed) return;
+    if (_isAnimating || _disposed || _paused) return;
     _isAnimating = true;
     for (final step in steps) {
-      if (_disposed) break;
+      if (_disposed || _paused) break;
       _faceEmotion?.value = step.face;
       step.trigger?.trigger();
       if (step.trigger != null) {
@@ -381,8 +384,8 @@ class MascotController {
       }
       await Future.delayed(Duration(milliseconds: step.ms));
     }
-    _syncFace();
     _isAnimating = false;
+    if (!_disposed) _syncFace();
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -394,7 +397,7 @@ class MascotController {
   // ─────────────────────────────────────────────────────────────────────────
 
   void _handleSound(TriggerSource source, _MascotSfx? sfx) {
-    if (sfx == null) return;
+    if (sfx == null || _paused || _disposed) return;
 
     final now = DateTime.now();
     final String fileName;

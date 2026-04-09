@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
 
 import '../adventure_hub/daily_adventure_hub_screen.dart';
+import '../../core/services/sound_service.dart';
 import 'mascot_controller.dart';
 import 'mascot_vfx.dart';
 
@@ -19,6 +20,11 @@ class _HomePageState extends State<HomePage>
 
   // ── Mascot brain ──────────────────────────────────────────────────────────
   final MascotController _mascot = MascotController();
+
+  // True only when this screen is the top-most route.
+  // Guards _mascot.resume() so lifecycle "app foregrounded" events cannot
+  // restart the brain timer while the user is on a deeper screen.
+  bool _isOnTop = true;
 
   // ── Button idle animations ────────────────────────────────────────────────
   late final AnimationController _floatCtrl;
@@ -81,7 +87,10 @@ class _HomePageState extends State<HomePage>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _mascot.pause();
-    } else if (state == AppLifecycleState.resumed) {
+    } else if (state == AppLifecycleState.resumed && _isOnTop) {
+      // Only resume if home is the visible screen.
+      // Without this guard, foregrounding the app from Story/Hub/Draw
+      // would restart the brain timer even though home is not visible.
       _mascot.resume();
     }
   }
@@ -181,12 +190,17 @@ class _HomePageState extends State<HomePage>
                 onTapCancel: () =>
                     setState(() => _isButtonPressed = false),
                 onTap: () {
-                  _mascot.onTap();
+                  _isOnTop = false;
+                  _mascot.pause();
+                  SoundService.instance.play('startAdventure.wav');
                   Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => const DailyAdventureHubScreen(),
                     ),
-                  );
+                  ).then((_) {
+                    _isOnTop = true;
+                    _mascot.resume();
+                  });
                 },
                 child: AnimatedScale(
                   scale: _isButtonPressed ? 0.93 : 1.0,

@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../core/services/sound_service.dart';
 import '../../core/theme/app_theme.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -99,6 +100,9 @@ class _StoryScreenState extends State<StoryScreen>
   // ─── Transition lock (prevents double-taps mid-animation) ────────────────
   bool _transitioning = false;
 
+  // ─── Page-turn sound cooldown ─────────────────────────────────────────────
+  DateTime _lastPageSound = DateTime(0);
+
   @override
   void initState() {
     super.initState();
@@ -159,6 +163,16 @@ class _StoryScreenState extends State<StoryScreen>
 
   // ─── Navigation ───────────────────────────────────────────────────────────
 
+  void _playPageTurnSound() {
+    final now = DateTime.now();
+    if (now.difference(_lastPageSound).inMilliseconds < 600) return;
+    _lastPageSound = now;
+    SoundService.instance.playSfx('story/swipe.wav');   // _sfxPlayer
+    Future.delayed(const Duration(milliseconds: 100), () {
+      SoundService.instance.play('story/sparkle.wav');  // _mainPlayer — no conflict
+    });
+  }
+
   void _handleNext() {
     if (_showCompletion || _transitioning) return;
     HapticFeedback.lightImpact();
@@ -170,8 +184,10 @@ class _StoryScreenState extends State<StoryScreen>
         if (!mounted) return;
         setState(() => _showCompletion = true);
         _completionCtrl.forward();
+        SoundService.instance.play('completitionScreen.wav');
       });
     } else {
+      _playPageTurnSound();
       setState(() => _transitioning = true);
       _pageCtrl.nextPage(
         duration: const Duration(milliseconds: 440),
@@ -181,7 +197,12 @@ class _StoryScreenState extends State<StoryScreen>
   }
 
   void _handlePrev() {
-    if (_showCompletion || _transitioning || _currentPage == 0) return;
+    if (_showCompletion || _transitioning) return;
+    if (_currentPage == 0) {
+      HapticFeedback.lightImpact();
+      Navigator.of(context).pop();
+      return;
+    }
     HapticFeedback.lightImpact();
     setState(() => _transitioning = true);
     _pageCtrl.previousPage(
@@ -630,6 +651,7 @@ class _StoryScreenState extends State<StoryScreen>
                       _CompletionCta(
                         onTap: () {
                           HapticFeedback.mediumImpact();
+                          SoundService.instance.play('StartActivites.wav');
                           widget.onFinished?.call();
                         },
                       ),

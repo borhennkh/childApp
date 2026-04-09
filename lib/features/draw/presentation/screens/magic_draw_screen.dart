@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../../../core/services/sound_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/animations/character_animation_controller.dart';
 import '../../../../core/widgets/orson_peek_overlay.dart';
@@ -3784,6 +3785,7 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
       vsync: this,
       duration: const Duration(milliseconds: 700),
     )..forward();
+    SoundService.instance.play('completitionScreen.wav');
   }
 
   @override
@@ -3868,6 +3870,7 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
                             _DrawingCompletionCta(
                               onTap: () {
                                 HapticFeedback.mediumImpact();
+                                SoundService.instance.play('StartActivites.wav');
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) =>

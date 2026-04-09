@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../core/services/sound_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../story/story_screen.dart';
@@ -528,19 +529,22 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
             onTapDown: (_) => setState(() => _buttonPressed = true),
             onTapUp: (_) => setState(() => _buttonPressed = false),
             onTapCancel: () => setState(() => _buttonPressed = false),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => StoryScreen(
-                  onFinished: () {
-                    Navigator.of(context).pushReplacement(
-                      MaterialPageRoute(
-                        builder: (_) => const MagicDrawScreen(),
-                      ),
-                    );
-                  },
+            onTap: () {
+              SoundService.instance.play('StartActivites.wav');
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => StoryScreen(
+                    onFinished: () {
+                      Navigator.of(context).pushReplacement(
+                        MaterialPageRoute(
+                          builder: (_) => const MagicDrawScreen(),
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
             child: AnimatedScale(
               scale: _buttonPressed ? 0.93 : 1.0,
               duration: _buttonPressed
