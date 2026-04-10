@@ -88,9 +88,11 @@ flutter:
     - lib/assets/sounds/
     - lib/assets/sounds/mascot/
     - lib/assets/sounds/story/
+    - lib/assets/sounds/drawing/
     - assets/images/
     - lib/assets/
     - lib/assets/backgrounds/day/
+    - lib/assets/images/Avatars/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

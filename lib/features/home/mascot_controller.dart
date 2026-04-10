@@ -68,6 +68,20 @@ typedef _AnimStep = ({
 class MascotController {
   // ── Rive trigger handles ──────────────────────────────────────────────────
 
+  // ── Character selection ───────────────────────────────────────────────────
+
+  ViewModelInstanceEnum? _character;
+
+  // Stored before Rive loads; applied in onRiveLoaded.
+  String _pendingCharacter = 'orson';
+
+  /// Switch the displayed character ('orson' or 'merv').
+  /// Safe to call before or after Rive has loaded.
+  void setCharacter(String character) {
+    _pendingCharacter = character;
+    _character?.value = character == 'orson' ? 'Orson' : 'Merv';
+  }
+
   ViewModelInstanceTrigger? _wave;
   ViewModelInstanceTrigger? _happy;
   ViewModelInstanceTrigger? _sad;
@@ -147,6 +161,12 @@ class MascotController {
     _idle        = vmi.trigger('anim_idle');
     _blink       = vmi.trigger('Blink');
     _faceEmotion = vmi.enumerator('FaceEmotion');
+    _character   = vmi.enumerator('CharacterSelect');
+
+    // Apply any character set before Rive finished loading.
+    if (_character != null) {
+      _character!.value = _pendingCharacter == 'orson' ? 'Orson' : 'Merv';
+    }
 
     // Build the trigger → sfx map once.
     // blink / breathLoop / walkFront are intentionally omitted (silent).

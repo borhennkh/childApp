@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
 
 import '../adventure_hub/daily_adventure_hub_screen.dart';
+import '../settings/settings_screen.dart';
+import '../../core/services/character_service.dart';
 import '../../core/services/sound_service.dart';
 import 'mascot_controller.dart';
 import 'mascot_vfx.dart';
@@ -34,6 +36,7 @@ class _HomePageState extends State<HomePage>
   late final Animation<double> _glowAnim;
 
   bool _isButtonPressed = false;
+  bool _isSettingsPressed = false;
 
   // ─────────────────────────────────────────────────────────────────────────
   // Lifecycle
@@ -43,6 +46,11 @@ class _HomePageState extends State<HomePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    // Listen for live changes (e.g. user switches in Settings while app is open).
+    CharacterService.notifier.addListener(_onCharacterChanged);
+    // Apply the persisted value immediately — addListener does NOT fire on attach.
+    _mascot.setCharacter(CharacterService.notifier.value);
 
     _fileLoader = FileLoader.fromAsset(
       'assets/mascots.riv',
@@ -95,8 +103,13 @@ class _HomePageState extends State<HomePage>
     }
   }
 
+  void _onCharacterChanged() {
+    _mascot.setCharacter(CharacterService.notifier.value);
+  }
+
   @override
   void dispose() {
+    CharacterService.notifier.removeListener(_onCharacterChanged);
     WidgetsBinding.instance.removeObserver(this);
     _mascot.dispose();
     _fileLoader.dispose();
@@ -176,6 +189,37 @@ class _HomePageState extends State<HomePage>
             ),
           ),
 
+          // ── Settings button (top-right) ────────────────────────────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16,
+            right: 20,
+            child: GestureDetector(
+              onTapDown: (_) => setState(() => _isSettingsPressed = true),
+              onTapUp: (_) => setState(() => _isSettingsPressed = false),
+              onTapCancel: () => setState(() => _isSettingsPressed = false),
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const SettingsScreen(),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: AnimatedScale(
+                scale: _isSettingsPressed ? 0.88 : 1.0,
+                duration: _isSettingsPressed
+                    ? const Duration(milliseconds: 80)
+                    : const Duration(milliseconds: 380),
+                curve: _isSettingsPressed ? Curves.easeIn : Curves.elasticOut,
+                child: _buildSettingsButton(),
+              ),
+            ),
+          ),
+
           // ── Start Adventure button ──────────────────────────────────────
           Positioned(
             bottom: size.height * 0.09,
@@ -221,6 +265,78 @@ class _HomePageState extends State<HomePage>
   }
 
   // ─────────────────────────────────────────────────────────────────────────
+  // Settings button widget
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildSettingsButton() {
+    return Container(
+      width: 52,
+      height: 52,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF818CF8), Color(0xFF7C3AED)],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF6366F1).withOpacity(0.45),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+          BoxShadow(
+            color: Colors.black.withOpacity(0.12),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Stack(
+          children: [
+            // Top-left highlight gleam
+            Positioned(
+              top: 5,
+              left: 6,
+              width: 28,
+              height: 9,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Colors.white.withOpacity(0.45),
+                      Colors.white.withOpacity(0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Center(
+              child: Icon(
+                Icons.settings_rounded,
+                color: Colors.white.withOpacity(0.93),
+                size: 26,
+                shadows: [
+                  Shadow(
+                    color: Colors.black.withOpacity(0.22),
+                    offset: const Offset(0, 1),
+                    blurRadius: 4,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
   // Adventure button widget
   // ─────────────────────────────────────────────────────────────────────────
 
@@ -235,8 +351,11 @@ class _HomePageState extends State<HomePage>
         final glowOpacity  = 0.12 + 0.14 * _glowAnim.value;
         final glowBlur     = 28.0 + 16.0 * _glowAnim.value;
         final shimmerX     = -0.8 + 2.0 * _shimmerCtrl.value;
+        final pulseScale   = 1.0 + 0.03 * _glowAnim.value;
 
-        return Transform.translate(
+        return Transform.scale(
+          scale: pulseScale,
+          child: Transform.translate(
           offset: Offset(0, floatOffset),
           child: SizedBox(
             width: size.width * 0.73,
@@ -254,7 +373,7 @@ class _HomePageState extends State<HomePage>
                       borderRadius: BorderRadius.circular(50),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(glowOpacity),
+                          color: const Color(0xFFFFD166).withOpacity(glowOpacity * 1.8),
                           blurRadius: glowBlur,
                           spreadRadius: 8,
                           offset: const Offset(0, 4),
@@ -273,15 +392,15 @@ class _HomePageState extends State<HomePage>
                   child: Container(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(46),
-                      color: const Color(0xFF2580B3),
+                      color: const Color(0xFFB45309),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF1A6A9A).withOpacity(0.50),
+                          color: const Color(0xFF92400E).withOpacity(0.55),
                           blurRadius: 20,
                           offset: const Offset(0, 10),
                         ),
                         BoxShadow(
-                          color: const Color(0xFFFFF0A0).withOpacity(0.28),
+                          color: const Color(0xFFFFD166).withOpacity(0.35),
                           blurRadius: 34,
                           spreadRadius: 6,
                           offset: const Offset(0, 4),
@@ -305,9 +424,9 @@ class _HomePageState extends State<HomePage>
                         end: Alignment(0.5, 1.0),
                         stops: [0.0, 0.46, 1.0],
                         colors: [
-                          Color(0xFFAEE6FF),
-                          Color(0xFF6CC6F5),
-                          Color(0xFF3DA7DC),
+                          Color(0xFFFFE599),
+                          Color(0xFFFFD166),
+                          Color(0xFFF59E0B),
                         ],
                       ),
                     ),
@@ -392,13 +511,13 @@ class _HomePageState extends State<HomePage>
                               children: [
                                 Icon(
                                   Icons.rocket_launch_rounded,
-                                  color: Colors.white.withOpacity(0.92),
+                                  color: const Color(0xFF7C2D12),
                                   size: 34,
                                   shadows: [
                                     Shadow(
-                                      color: Colors.black.withOpacity(0.18),
-                                      offset: const Offset(0, 2),
-                                      blurRadius: 5,
+                                      color: Colors.white.withOpacity(0.30),
+                                      offset: const Offset(0, 1),
+                                      blurRadius: 3,
                                     ),
                                   ],
                                 ),
@@ -406,15 +525,15 @@ class _HomePageState extends State<HomePage>
                                 Text(
                                   'Start Adventure',
                                   style: TextStyle(
-                                    color: Colors.white,
+                                    color: const Color(0xFF7C2D12),
                                     fontSize: 23,
                                     fontWeight: FontWeight.w800,
                                     letterSpacing: 0.6,
                                     shadows: [
                                       Shadow(
-                                        color: Colors.black.withOpacity(0.20),
-                                        offset: const Offset(0, 2),
-                                        blurRadius: 6,
+                                        color: Colors.white.withOpacity(0.35),
+                                        offset: const Offset(0, 1),
+                                        blurRadius: 4,
                                       ),
                                     ],
                                   ),
@@ -430,7 +549,8 @@ class _HomePageState extends State<HomePage>
               ],
             ),
           ),
-        );
+          ), // Transform.translate
+        ); // Transform.scale
       },
     );
   }

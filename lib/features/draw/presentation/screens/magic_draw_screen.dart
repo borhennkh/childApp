@@ -42,6 +42,8 @@ class _PortalTokens {
 
 enum _DrawColor { blue, green, yellow, red }
 
+enum _LoopSound { none, drawing, erasing }
+
 extension _DrawColorX on _DrawColor {
   Color get strokeColor => const {
     _DrawColor.blue: Color(0xFF2196F3),
@@ -79,7 +81,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   final List<_DrawableShape> _shapes = [];
   List<Offset?> _activeStroke = [];
 
-  bool _isDrawing = false;
+  bool _isDrawing    = false;
+  _LoopSound _activeLoop = _LoopSound.none;
   int _invalidFrameCount = 0;
   bool _pinchActive = false;
   bool _wasPinchActive = false;    // previous-frame pinch state (for edge detection)
@@ -205,6 +208,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     _enchantCtrl.dispose();
     _flashCtrl.dispose();
     _stopTracking();
+    SoundService.instance.stopLoop();
     _characterController.dispose();
     super.dispose();
   }
@@ -637,12 +641,14 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       }
       _isDrawing = false;
       _invalidFrameCount = 0;
+      _syncLoopSound();
       return;
     }
 
     if (drawCondition) {
       _isDrawing = true;
       _invalidFrameCount = 0;
+      _syncLoopSound();
       return;
     }
 
@@ -657,12 +663,30 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
     _isDrawing = false;
     _invalidFrameCount = 0;
+    _syncLoopSound();
+  }
+
+  void _syncLoopSound() {
+    final desired = _isErasing
+        ? _LoopSound.erasing
+        : _isDrawing
+            ? _LoopSound.drawing
+            : _LoopSound.none;
+    if (desired == _activeLoop) return;
+    _activeLoop = desired;
+    SoundService.instance.stopLoop();
+    if (desired == _LoopSound.drawing) {
+      SoundService.instance.playLoop('drawing/drawing.wav');
+    } else if (desired == _LoopSound.erasing) {
+      SoundService.instance.playLoop('drawing/Ereasing.wav');
+    }
   }
 
   void _updateEraseState({required bool eraseCondition}) {
     if (eraseCondition) {
       _isErasing = true;
       _eraseInvalidFrameCount = 0;
+      _syncLoopSound();
       return;
     }
 
@@ -673,6 +697,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
     _isErasing = false;
     _eraseInvalidFrameCount = 0;
+    _syncLoopSound();
   }
 
   /// Called every frame from within setState to handle pinch-grab-move-drop.
@@ -1046,6 +1071,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         _eraseCenter = position;
         _eraseRadius = 40.0;
         _applyErase(position, _eraseRadius);
+        _syncLoopSound();
       } else {
         _isErasing = false;
         _eraseCenter = null;
@@ -1056,6 +1082,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         }
         _isDrawing = true;
         _activeStroke = [position];
+        _syncLoopSound();
       }
     });
   }
@@ -1093,6 +1120,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         _isDrawing = false;
         _invalidFrameCount = 0;
       }
+      _syncLoopSound();
     });
   }
 

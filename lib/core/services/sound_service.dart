@@ -29,6 +29,7 @@ class SoundService {
 
   final AudioPlayer _sfxPlayer  = AudioPlayer();
   final AudioPlayer _mainPlayer = AudioPlayer();
+  final AudioPlayer _loopPlayer = AudioPlayer();
 
   Future<BytesSource> _source(String fileName) async {
     final data = await rootBundle.load('lib/assets/sounds/$fileName');
@@ -64,6 +65,22 @@ class SoundService {
     } catch (e) {
       debugPrint('SoundService main: failed to play "$fileName" — $e');
     }
+  }
+
+  /// Looping sound (e.g. drawing brush). Only one loop at a time.
+  Future<void> playLoop(String fileName) async {
+    try {
+      await _loopPlayer.setReleaseMode(ReleaseMode.loop);
+      await _loopPlayer.play(await _source(fileName));
+    } catch (e) {
+      debugPrint('SoundService loop: failed to play "$fileName" — $e');
+    }
+  }
+
+  Future<void> stopLoop() async {
+    try {
+      await _loopPlayer.stop();
+    } catch (_) {}
   }
 
   /// Stop the SFX player immediately (call when app goes to background).
