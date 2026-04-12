@@ -1,5 +1,10 @@
 package com.DefaultCompany.project
 
+import android.content.Intent
+import com.DefaultCompany.project.monitoring.AppKiller
+import com.DefaultCompany.project.monitoring.MonitoringPrefs
+import com.DefaultCompany.project.service.MonitoringService
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -15,6 +20,8 @@ class MainActivity : FlutterActivity() {
         // Fitness / pose detection channel (Phase A+)
         private const val FITNESS_EVENTS_CHANNEL = "com.smartscreens/fitness_events"
         private const val FITNESS_VIEW_TYPE      = "pose_camera_view"
+
+        private const val MONITORING_CHANNEL = "com.smartscreens/monitoring"
     }
 
     private var handTrackingManager: HandTrackingManager? = null
@@ -72,6 +79,50 @@ class MainActivity : FlutterActivity() {
                 FITNESS_VIEW_TYPE,
                 PoseCameraViewFactory(this) { fitnessEventSink }
             )
+
+        // Parental control: foreground polling + local block list (Flutter bridge)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MONITORING_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startMonitoring" -> {
+                        val api = call.argument<String>("apiBaseUrl") ?: ""
+                        val deviceId = call.argument<String>("deviceId") ?: ""
+                        if (api.isEmpty() || deviceId.isEmpty()) {
+                            result.error("bad_args", "apiBaseUrl and deviceId required", null)
+                            return@setMethodCallHandler
+                        }
+                        MonitoringPrefs.saveSession(this, api, deviceId)
+                        ContextCompat.startForegroundService(
+                            this,
+                            Intent(this, MonitoringService::class.java),
+                        )
+                        result.success(null)
+                    }
+                    "stopMonitoring" -> {
+                        stopService(Intent(this, MonitoringService::class.java))
+                        MonitoringPrefs.clearSession(this)
+                        result.success(null)
+                    }
+                    "blockApp" -> {
+                        val pkg = call.argument<String>("packageName") ?: ""
+                        val name = call.argument<String>("appName") ?: pkg
+                        MonitoringPrefs.addBlocked(this, pkg, name)
+                        if (pkg.isNotEmpty() && !AppKiller.isOurPackage(this, pkg)) {
+                            AppKiller.killPackage(this, pkg)
+                        }
+                        result.success(null)
+                    }
+                    "unblockApp" -> {
+                        val pkg = call.argument<String>("packageName") ?: ""
+                        MonitoringPrefs.removeBlocked(this, pkg)
+                        result.success(null)
+                    }
+                    "getBlockedApps" -> {
+                        result.success(MonitoringPrefs.blockedPackageList(this))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onDestroy() {
