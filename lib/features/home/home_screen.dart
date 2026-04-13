@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
 
 import '../adventure_hub/daily_adventure_hub_screen.dart';
+import '../draw/models/draw_config.dart';
+import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../settings/settings_screen.dart';
 import '../../core/services/character_service.dart';
 import '../../core/services/sound_service.dart';
@@ -37,6 +39,7 @@ class _HomePageState extends State<HomePage>
 
   bool _isButtonPressed = false;
   bool _isSettingsPressed = false;
+  bool _isDrawPressed = false;
 
   // ─────────────────────────────────────────────────────────────────────────
   // Lifecycle
@@ -220,6 +223,39 @@ class _HomePageState extends State<HomePage>
             ),
           ),
 
+          // ── Free Draw button (top-left) ────────────────────────────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16,
+            left: 20,
+            child: GestureDetector(
+              onTapDown: (_) => setState(() => _isDrawPressed = true),
+              onTapUp: (_) => setState(() => _isDrawPressed = false),
+              onTapCancel: () => setState(() => _isDrawPressed = false),
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MagicDrawScreen(
+                      config: DrawConfig.freeExplore(),
+                    ),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: AnimatedScale(
+                scale: _isDrawPressed ? 0.88 : 1.0,
+                duration: _isDrawPressed
+                    ? const Duration(milliseconds: 80)
+                    : const Duration(milliseconds: 380),
+                curve: _isDrawPressed ? Curves.easeIn : Curves.elasticOut,
+                child: _buildFreeDrawButton(),
+              ),
+            ),
+          ),
+
           // ── Start Adventure button ──────────────────────────────────────
           Positioned(
             bottom: size.height * 0.09,
@@ -319,6 +355,78 @@ class _HomePageState extends State<HomePage>
             Center(
               child: Icon(
                 Icons.settings_rounded,
+                color: Colors.white.withOpacity(0.93),
+                size: 26,
+                shadows: [
+                  Shadow(
+                    color: Colors.black.withOpacity(0.22),
+                    offset: const Offset(0, 1),
+                    blurRadius: 4,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Free Draw button widget
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildFreeDrawButton() {
+    return Container(
+      width: 52,
+      height: 52,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF818CF8), Color(0xFF7C3AED)],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF6366F1).withOpacity(0.45),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+          BoxShadow(
+            color: Colors.black.withOpacity(0.12),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Stack(
+          children: [
+            // Top-left highlight gleam — matches settings button
+            Positioned(
+              top: 5,
+              left: 6,
+              width: 28,
+              height: 9,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Colors.white.withOpacity(0.45),
+                      Colors.white.withOpacity(0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Center(
+              child: Icon(
+                Icons.brush_rounded,
                 color: Colors.white.withOpacity(0.93),
                 size: 26,
                 shadows: [

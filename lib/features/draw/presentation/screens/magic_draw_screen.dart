@@ -15,6 +15,8 @@ import '../../../fitness/presentation/screens/exercise_picker_screen.dart';
 import '../../../fitness/presentation/view_models/fitness_view_model.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/draw_config.dart';
+
 class _PortalTokens {
   const _PortalTokens._();
 
@@ -70,7 +72,12 @@ extension _DrawColorX on _DrawColor {
 }
 
 class MagicDrawScreen extends StatefulWidget {
-  const MagicDrawScreen({super.key});
+  const MagicDrawScreen({
+    super.key,
+    this.config = const DrawConfig.freeExplore(),
+  });
+
+  final DrawConfig config;
 
   @override
   State<MagicDrawScreen> createState() => _MagicDrawScreenState();
@@ -1327,7 +1334,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Draw it, then spark it to life',
+                  widget.config.taskPrompt ?? 'Draw it, then spark it to life',
                   style: GoogleFonts.inter(
                     color: Colors.white.withOpacity(0.65),
                     fontSize: 13,

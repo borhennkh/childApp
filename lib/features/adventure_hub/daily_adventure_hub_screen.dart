@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../core/services/sound_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../draw/models/draw_config.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../story/story_screen.dart';
 
@@ -537,7 +538,9 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
                     onFinished: () {
                       Navigator.of(context).pushReplacement(
                         MaterialPageRoute(
-                          builder: (_) => const MagicDrawScreen(),
+                          builder: (_) => const MagicDrawScreen(
+                            config: DrawConfig.dailyTask(),
+                          ),
                         ),
                       );
                     },
