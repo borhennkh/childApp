@@ -88,8 +88,8 @@ class HandTrackingManager(
 
             handLandmarker = HandLandmarker.createFromOptions(context, options)
             Log.d(TAG, "MediaPipe HandLandmarker initialised")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialise MediaPipe: ${e.message}")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to initialise MediaPipe natively: ${e.message}")
         }
     }
 
