@@ -6,6 +6,7 @@ import '../draw/models/draw_config.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../permissions/permissions_setup_screen.dart';
 import '../settings/settings_screen.dart';
+import '../story/screens/library_screen.dart';
 import '../../core/services/character_service.dart';
 import '../../core/services/native_monitoring_bridge.dart';
 import '../../core/services/sound_service.dart';
@@ -246,35 +247,45 @@ class _HomePageState extends State<HomePage>
             ),
           ),
 
-          // ── Free Draw button (top-left) ────────────────────────────────
+          // ── Library button (top-left) ────────────────────────────────
           Positioned(
             top: MediaQuery.of(context).padding.top + 16,
             left: 20,
             child: GestureDetector(
-              onTapDown: (_) => setState(() => _isDrawPressed = true),
-              onTapUp: (_) => setState(() => _isDrawPressed = false),
-              onTapCancel: () => setState(() => _isDrawPressed = false),
               onTap: () {
                 _isOnTop = false;
                 _mascot.pause();
                 Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => const MagicDrawScreen(
-                      config: DrawConfig.freeExplore(),
-                    ),
+                    // We need the childId. For now we use the static child ID
+                    builder: (_) => const StoryLibraryRouter(),
                   ),
                 ).then((_) {
                   _isOnTop = true;
                   _mascot.resume();
                 });
               },
-              child: AnimatedScale(
-                scale: _isDrawPressed ? 0.88 : 1.0,
-                duration: _isDrawPressed
-                    ? const Duration(milliseconds: 80)
-                    : const Duration(milliseconds: 380),
-                curve: _isDrawPressed ? Curves.easeIn : Curves.elasticOut,
-                child: _buildFreeDrawButton(),
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFFDE047), Color(0xFFEAB308)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFEAB308).withOpacity(0.45),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(Icons.menu_book_rounded, color: Colors.white, size: 26),
+                ),
               ),
             ),
           ),

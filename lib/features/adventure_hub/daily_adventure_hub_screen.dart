@@ -6,7 +6,7 @@ import '../../core/services/sound_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../draw/models/draw_config.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
-import '../story/story_screen.dart';
+import '../story/screens/story_ai_router.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Screen-local palette — only values without an AppTheme equivalent
@@ -530,23 +530,30 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
             onTapDown: (_) => setState(() => _buttonPressed = true),
             onTapUp: (_) => setState(() => _buttonPressed = false),
             onTapCancel: () => setState(() => _buttonPressed = false),
-            onTap: () {
+            onTap: () async {
               SoundService.instance.play('StartActivites.wav');
-              Navigator.of(context).push(
+              
+              // Await the Story Router flow to completely finish
+              final result = await Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) => StoryScreen(
-                    onFinished: () {
-                      Navigator.of(context).pushReplacement(
-                        MaterialPageRoute(
-                          builder: (_) => const MagicDrawScreen(
-                            config: DrawConfig.dailyTask(),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                  builder: (_) => const StoryAiRouter(),
                 ),
               );
+
+              if (!mounted) return;
+
+              // If the user properly finished the adventure instead of just hitting back, launch the next activity!
+              if (result == true) {
+                // Short micro-delay to let the route pop animations fully dissolve and GC collect the heavy images
+                await Future.delayed(const Duration(milliseconds: 300));
+                
+                if (!mounted) return;
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MagicDrawScreen(),
+                  ),
+                );
+              }
             },
             child: AnimatedScale(
               scale: _buttonPressed ? 0.93 : 1.0,
