@@ -41,6 +41,9 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     // MediaPipe Hand Landmark detection
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
 

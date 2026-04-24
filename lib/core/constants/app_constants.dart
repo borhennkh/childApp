@@ -2,7 +2,14 @@ class AppConstants {
   // API Configuration
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://192.168.1.18:3000',
+    defaultValue: 'http://10.0.2.2:3000',
+  );
+
+  /// Django monitoring API (parental control commands, usage, reports).
+  /// Run: `python manage.py runserver 0.0.0.0:8000`
+  static const String djangoBaseUrl = String.fromEnvironment(
+    'DJANGO_BASE_URL',
+    defaultValue: 'http://10.0.2.2:8000/api',
   );
   
   // Storage Keys

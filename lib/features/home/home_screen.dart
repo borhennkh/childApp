@@ -4,8 +4,10 @@ import 'package:rive/rive.dart' hide Animation;
 import '../adventure_hub/daily_adventure_hub_screen.dart';
 import '../draw/models/draw_config.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
+import '../permissions/permissions_setup_screen.dart';
 import '../settings/settings_screen.dart';
 import '../../core/services/character_service.dart';
+import '../../core/services/native_monitoring_bridge.dart';
 import '../../core/services/sound_service.dart';
 import 'mascot_controller.dart';
 import 'mascot_vfx.dart';
@@ -55,6 +57,9 @@ class _HomePageState extends State<HomePage>
     // Apply the persisted value immediately — addListener does NOT fire on attach.
     _mascot.setCharacter(CharacterService.notifier.value);
 
+    // Gate the home screen behind the permissions setup if needed.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowPermissionsSetup());
+
     _fileLoader = FileLoader.fromAsset(
       'assets/mascots.riv',
       riveFactory: Factory.rive,
@@ -91,6 +96,24 @@ class _HomePageState extends State<HomePage>
       const AssetImage('lib/assets/backgrounds/day/day_bottom_carpet.png'),
       context,
     );
+  }
+
+  Future<void> _maybeShowPermissionsSetup() async {
+    if (!mounted) return;
+    final results = await Future.wait([
+      NativeMonitoringBridge.checkUsageAccess(),
+      NativeMonitoringBridge.checkAccessibilityEnabled(),
+      NativeMonitoringBridge.checkBatteryOptimizationIgnored(),
+    ]);
+    if (!mounted) return;
+    final allGranted = results[0] && results[1] && results[2];
+    if (!allGranted) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const PermissionsSetupScreen(),
+        ),
+      );
+    }
   }
 
   @override

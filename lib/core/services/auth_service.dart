@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import '../models/child_profile.dart';
+import 'django_integration_service.dart';
+import 'native_monitoring_bridge.dart';
 import 'storage_service.dart';
 import 'pairing_service.dart';
 
@@ -30,6 +32,7 @@ class AuthService extends ChangeNotifier {
         _isAuthenticated = true;
         _childProfile = childProfile;
         debugPrint('✅ Found existing session for ${childProfile.name}');
+        await _resumeDjangoAndMonitoring(childProfile);
       } else {
         _isAuthenticated = false;
         _childProfile = null;
@@ -68,6 +71,26 @@ class AuthService extends ChangeNotifier {
     _isAuthenticated = true;
     _childProfile = response.childProfile;
     notifyListeners();
+
+    await DjangoIntegrationService.registerAfterPairing(
+      deviceId: response.deviceId,
+      childProfile: response.childProfile,
+    );
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      await NativeMonitoringBridge.start(deviceId: response.deviceId);
+    }
+  }
+
+  Future<void> _resumeDjangoAndMonitoring(ChildProfile profile) async {
+    final deviceId = await _storageService.getDeviceId();
+    if (deviceId == null) return;
+    await DjangoIntegrationService.registerAfterPairing(
+      deviceId: deviceId,
+      childProfile: profile,
+    );
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      await NativeMonitoringBridge.start(deviceId: deviceId);
+    }
   }
   
   /// Check if token needs refresh
@@ -133,6 +156,9 @@ class AuthService extends ChangeNotifier {
   
   /// Logout and clear all data
   Future<void> logout() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      await NativeMonitoringBridge.stop();
+    }
     await _storageService.clearAll();
     
     _isAuthenticated = false;
