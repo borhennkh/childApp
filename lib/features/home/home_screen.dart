@@ -4,6 +4,7 @@ import 'package:rive/rive.dart' hide Animation;
 import '../adventure_hub/daily_adventure_hub_screen.dart';
 import '../permissions/permissions_setup_screen.dart';
 import '../settings/settings_screen.dart';
+import '../story/screens/library_screen.dart';
 import '../../core/services/character_service.dart';
 import '../../core/services/native_monitoring_bridge.dart';
 import '../../core/services/sound_service.dart';
@@ -239,6 +240,49 @@ class _HomePageState extends State<HomePage>
                     : const Duration(milliseconds: 380),
                 curve: _isSettingsPressed ? Curves.easeIn : Curves.elasticOut,
                 child: _buildSettingsButton(),
+              ),
+            ),
+          ),
+
+          // ── Library button (top-left) ────────────────────────────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16,
+            left: 20,
+            child: GestureDetector(
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    // We need the childId. For now we use the static child ID
+                    builder: (_) => const StoryLibraryRouter(),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFFDE047), Color(0xFFEAB308)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFEAB308).withOpacity(0.45),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(Icons.menu_book_rounded, color: Colors.white, size: 26),
+                ),
               ),
             ),
           ),
