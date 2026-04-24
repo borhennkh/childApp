@@ -61,4 +61,75 @@ class NativeMonitoringBridge {
     if (raw == null) return [];
     return raw.map((e) => e.toString()).toList();
   }
+
+  /// Returns true if the "Usage Access" (PACKAGE_USAGE_STATS) permission is granted.
+  static Future<bool> checkUsageAccess() async {
+    if (!_supported) return false;
+    try {
+      return await _channel.invokeMethod<bool>('checkUsageAccess') ?? false;
+    } catch (e) {
+      debugPrint('NativeMonitoringBridge.checkUsageAccess failed: $e');
+      return false;
+    }
+  }
+
+  /// Opens the Android "Usage Access" system settings screen.
+  static Future<void> openUsageAccessSettings() async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<void>('openUsageAccessSettings');
+    } catch (e) {
+      debugPrint('NativeMonitoringBridge.openUsageAccessSettings failed: $e');
+    }
+  }
+
+  /// Returns true if the BlockingAccessibilityService is enabled in system settings.
+  static Future<bool> checkAccessibilityEnabled() async {
+    if (!_supported) return false;
+    try {
+      return await _channel.invokeMethod<bool>('checkAccessibilityEnabled') ?? false;
+    } catch (e) {
+      debugPrint('NativeMonitoringBridge.checkAccessibilityEnabled failed: $e');
+      return false;
+    }
+  }
+
+  /// Opens the Android Accessibility settings screen.
+  static Future<void> openAccessibilitySettings() async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<void>('openAccessibilitySettings');
+    } catch (e) {
+      debugPrint('NativeMonitoringBridge.openAccessibilitySettings failed: $e');
+    }
+  }
+
+  /// Returns true if the app is whitelisted from Android battery optimization
+  /// (Doze). When false, the OS can kill the foreground service after a few
+  /// hours of inactivity — especially on Xiaomi/Huawei/Oppo/Vivo ROMs.
+  static Future<bool> checkBatteryOptimizationIgnored() async {
+    if (!_supported) return true;
+    try {
+      return await _channel
+              .invokeMethod<bool>('checkBatteryOptimizationIgnored') ??
+          false;
+    } catch (e) {
+      debugPrint(
+          'NativeMonitoringBridge.checkBatteryOptimizationIgnored failed: $e');
+      return false;
+    }
+  }
+
+  /// Prompts the user to whitelist this app from battery optimization. Opens
+  /// the per-app dialog when possible, falls back to the settings list.
+  static Future<void> requestBatteryOptimizationExemption() async {
+    if (!_supported) return;
+    try {
+      await _channel
+          .invokeMethod<void>('requestBatteryOptimizationExemption');
+    } catch (e) {
+      debugPrint(
+          'NativeMonitoringBridge.requestBatteryOptimizationExemption failed: $e');
+    }
+  }
 }

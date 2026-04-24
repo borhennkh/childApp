@@ -1,6 +1,13 @@
 package com.DefaultCompany.project
 
+import android.app.AppOpsManager
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.provider.Settings
+import android.text.TextUtils
 import com.DefaultCompany.project.monitoring.AppKiller
 import com.DefaultCompany.project.monitoring.MonitoringPrefs
 import com.DefaultCompany.project.service.MonitoringService
@@ -119,6 +126,89 @@ class MainActivity : FlutterActivity() {
                     }
                     "getBlockedApps" -> {
                         result.success(MonitoringPrefs.blockedPackageList(this))
+                    }
+                    "checkUsageAccess" -> {
+                        val appOps = getSystemService(APP_OPS_SERVICE) as AppOpsManager
+                        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            appOps.unsafeCheckOpNoThrow(
+                                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                                Process.myUid(),
+                                packageName,
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            appOps.checkOpNoThrow(
+                                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                                Process.myUid(),
+                                packageName,
+                            )
+                        }
+                        result.success(mode == AppOpsManager.MODE_ALLOWED)
+                    }
+                    "openUsageAccessSettings" -> {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        result.success(null)
+                    }
+                    "checkAccessibilityEnabled" -> {
+                        val serviceId =
+                            "$packageName/com.DefaultCompany.project.service.BlockingAccessibilityService"
+                        val enabled = Settings.Secure.getString(
+                            contentResolver,
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        ) ?: ""
+                        val splitter = TextUtils.SimpleStringSplitter(':')
+                        splitter.setString(enabled)
+                        var found = false
+                        while (splitter.hasNext()) {
+                            if (splitter.next().equals(serviceId, ignoreCase = true)) {
+                                found = true
+                                break
+                            }
+                        }
+                        result.success(found)
+                    }
+                    "openAccessibilitySettings" -> {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(null)
+                    }
+                    "checkBatteryOptimizationIgnored" -> {
+                        val ignored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val pm = getSystemService(POWER_SERVICE) as PowerManager
+                            pm.isIgnoringBatteryOptimizations(packageName)
+                        } else {
+                            // Doze didn't exist pre-M, so we're "ignored" by default.
+                            true
+                        }
+                        result.success(ignored)
+                    }
+                    "requestBatteryOptimizationExemption" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            // Direct per-app dialog. Requires the
+                            // REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission in
+                            // the manifest — already declared.
+                            val direct = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName"),
+                            )
+                            try {
+                                startActivity(direct)
+                            } catch (_: Exception) {
+                                // Some OEMs block the direct intent; fall back
+                                // to the full whitelist settings screen.
+                                try {
+                                    startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    )
+                                } catch (_: Exception) {
+                                    // Last resort: the app details page.
+                                    startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                            .setData(Uri.parse("package:$packageName"))
+                                    )
+                                }
+                            }
+                        }
+                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
