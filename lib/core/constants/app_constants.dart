@@ -5,11 +5,14 @@ class AppConstants {
     defaultValue: 'http://10.0.2.2:3000',
   );
 
-  /// Django monitoring API (parental control commands, usage, reports).
-  /// Run: `python manage.py runserver 0.0.0.0:8000`
   static const String djangoBaseUrl = String.fromEnvironment(
     'DJANGO_BASE_URL',
-    defaultValue: 'http://10.0.2.2:8000/api',
+    defaultValue: 'http://10.0.2.2:8001/api',
+  );
+
+  static const String storytellerBaseUrl = String.fromEnvironment(
+    'STORYTELLER_BASE_URL',
+    defaultValue: 'http://10.0.2.2:3001',
   );
   
   // Storage Keys

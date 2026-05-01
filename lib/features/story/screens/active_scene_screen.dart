@@ -88,7 +88,7 @@ class _ActiveSceneScreenState extends State<ActiveSceneScreen> {
 
     final scene = scenes[_currentIndex];
     final folderPath = widget.sceneSet['folder_path'] ?? 'assets/scene_sets/';
-    final imagePath = 'http://10.0.2.2:3001/$folderPath${scene['image_filename']}';
+    final imagePath = '${StoryAiService().baseUrl}/$folderPath${scene['image_filename']}';
 
     return Scaffold(
       backgroundColor: const Color(0xFFF9F9FF),

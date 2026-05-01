@@ -38,8 +38,9 @@ dependencies:
   google_fonts: ^6.2.1
   rive: ^0.14.2
   
-  # HTTP client
+  # HTTP clients
   dio: ^5.4.0
+  http: ^1.2.0
   
   # Secure storage for tokens
   flutter_secure_storage: ^9.0.0
@@ -59,6 +60,13 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+
+  flutter_launcher_icons: ^0.13.1
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "lib/assets/play_store_512.png"
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

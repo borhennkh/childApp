@@ -82,6 +82,10 @@ class AppTheme {
   static const Color white25 = Color(0x40FFFFFF);  // 25% white
   static const Color white08 = Color(0x14FFFFFF);  // 8% white
 
+  // ── Story-specific additions ───────────────────────────────────────────────
+  // Warm cream glass for story recap card (distinct from cold surfaceGlass)
+  static const Color storyCardWarm = Color(0x28FFFDE7);
+
   /// Light theme optimized for educational content
   static ThemeData lightTheme = ThemeData(
     brightness: Brightness.light,
@@ -825,4 +829,34 @@ class AppTheme {
   /// Touch target sizes optimized for children
   static const double minTouchTarget = 48.0;
   static const double touchTargetSpacing = 16.0;
+
+  // ── Story animation timing ─────────────────────────────────────────────────
+  static const Duration storyEntranceDuration = Duration(milliseconds: 600);
+  static const Duration storyStaggerDelay    = Duration(milliseconds: 150);
+
+  // ── Story text styles ──────────────────────────────────────────────────────
+
+  /// Lora serif — immersive story narrative body text
+  static TextStyle get storyBodyStyle => GoogleFonts.lora(
+    fontSize: 17,
+    height: 1.85,
+    fontWeight: FontWeight.w400,
+    color: white80,
+  );
+
+  /// Lora italic — story recap / plot_so_far summaries
+  static TextStyle get storyBodyItalic => GoogleFonts.lora(
+    fontSize: 15,
+    height: 1.75,
+    fontStyle: FontStyle.italic,
+    color: white80,
+  );
+
+  // ── Glass card decoration ──────────────────────────────────────────────────
+
+  static BoxDecoration glassCard({double radius = 24, Color? bg}) => BoxDecoration(
+    color: bg ?? surfaceGlass,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: white25),
+  );
 }

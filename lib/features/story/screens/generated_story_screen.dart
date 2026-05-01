@@ -125,7 +125,7 @@ class _GeneratedStoryScreenState extends State<GeneratedStoryScreen> {
           final section = sections[index];
           // attempt to match scene order or just use index since AI generated for each scene
           final scene = index < scenes.length ? scenes[index] : null;
-          final imagePath = scene != null ? 'http://10.0.2.2:3001/$folderPath${scene['image_filename']}' : null;
+          final imagePath = scene != null ? '${StoryAiService().baseUrl}/$folderPath${scene['image_filename']}' : null;
 
           return Card(
             elevation: 4,

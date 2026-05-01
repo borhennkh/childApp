@@ -2,10 +2,14 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../../core/services/auth_service.dart';
+import '../../core/services/daily_progress_service.dart';
 import '../../core/services/sound_service.dart';
+import '../../core/services/story_ai_service.dart';
 import '../../core/theme/app_theme.dart';
-import '../draw/models/draw_config.dart';
-import '../draw/presentation/screens/magic_draw_screen.dart';
+import '../draw/presentation/screens/drawing_task_screen.dart';
+import '../fitness/presentation/screens/sport_intro_screen.dart';
 import '../story/screens/story_ai_router.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -31,7 +35,7 @@ class _Pal {
 // ─────────────────────────────────────────────────────────────────────────────
 // Data model
 // ─────────────────────────────────────────────────────────────────────────────
-enum StepStatus { active, locked }
+enum StepStatus { active, done, locked }
 
 class _AdventureStepData {
   final String emoji;
@@ -88,21 +92,63 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
   late final Animation<double> _starRotate;
 
   bool _buttonPressed = false;
+  DailyProgress? _progress;
 
-  static const _steps = [
-    _AdventureStepData(
-      emoji: '📖', label: 'Story',
-      sublabel: 'Read & Listen', status: StepStatus.active, index: 0,
-    ),
-    _AdventureStepData(
-      emoji: '🎨', label: 'Drawing',
-      sublabel: 'Create with AI', status: StepStatus.locked, index: 1,
-    ),
-    _AdventureStepData(
-      emoji: '⚽', label: 'Activity',
-      sublabel: 'Get Moving!', status: StepStatus.locked, index: 2,
-    ),
-  ];
+  List<_AdventureStepData> get _steps {
+    final p = _progress;
+    if (p == null) {
+      return const [
+        _AdventureStepData(emoji: '📖', label: 'Story',    sublabel: 'Read & Listen',  status: StepStatus.active, index: 0),
+        _AdventureStepData(emoji: '🎨', label: 'Drawing',  sublabel: 'Create with AI', status: StepStatus.locked, index: 1),
+        _AdventureStepData(emoji: '⚽', label: 'Activity', sublabel: 'Get Moving!',    status: StepStatus.locked, index: 2),
+      ];
+    }
+    final readingDone  = p.readingPhase  == ActivityPhase.done;
+    final drawingDone  = p.drawingPhase  == ActivityPhase.done;
+    final sportDone    = p.sportPhase    == ActivityPhase.done;
+    return [
+      _AdventureStepData(
+        emoji: '📖', label: 'Story', sublabel: 'Read & Listen',
+        status: readingDone ? StepStatus.done : StepStatus.active, index: 0,
+      ),
+      _AdventureStepData(
+        emoji: '🎨', label: 'Drawing', sublabel: 'Create with AI',
+        status: drawingDone ? StepStatus.done : (readingDone ? StepStatus.active : StepStatus.locked), index: 1,
+      ),
+      _AdventureStepData(
+        emoji: '⚽', label: 'Activity', sublabel: 'Get Moving!',
+        status: sportDone ? StepStatus.done : (drawingDone ? StepStatus.active : StepStatus.locked), index: 2,
+      ),
+    ];
+  }
+
+  String get _ctaLabel {
+    final p = _progress;
+    if (p == null) return 'Start Story';
+    if (p.readingPhase != ActivityPhase.done) {
+      return p.readingPhase == ActivityPhase.inProgress ? 'Continue Story' : 'Start Story';
+    }
+    if (p.drawingPhase != ActivityPhase.done) return 'Start Drawing';
+    if (p.sportPhase   != ActivityPhase.done) return 'Start Activity';
+    return 'Adventure Done!';
+  }
+
+  String get _ctaEmoji {
+    final p = _progress;
+    if (p == null) return '📖';
+    if (p.readingPhase != ActivityPhase.done) return '📖';
+    if (p.drawingPhase != ActivityPhase.done) return '🎨';
+    if (p.sportPhase   != ActivityPhase.done) return '⚽';
+    return '🌟';
+  }
+
+  bool get _ctaEnabled {
+    final p = _progress;
+    if (p == null) return true;
+    return !(p.readingPhase == ActivityPhase.done &&
+             p.drawingPhase == ActivityPhase.done &&
+             p.sportPhase   == ActivityPhase.done);
+  }
 
   @override
   void initState() {
@@ -153,6 +199,32 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
     Future.delayed(const Duration(milliseconds: 60),  () { if (mounted) _headerCtrl.forward(); });
     Future.delayed(const Duration(milliseconds: 330), () { if (mounted) _stepsCtrl.forward(); });
     Future.delayed(const Duration(milliseconds: 600), () { if (mounted) _buttonCtrl.forward(); });
+
+    _loadProgress();
+  }
+
+  Future<void> _loadProgress() async {
+    final svc     = DailyProgressService();
+    var   p       = await svc.load();
+
+    // Check if the parent has created a new session since the child last played.
+    // If the backend's latest session ID differs from what we have locally,
+    // reset all phases so the child sees the new adventure.
+    final childId = context.read<AuthService>().childProfile?.id ?? '';
+    if (childId.isNotEmpty) {
+      try {
+        final latest = await StoryAiService().getLatestSession(childId);
+        final backendId = latest?['session_id'] as String?;
+        if (backendId != null && backendId != p.sessionId) {
+          await svc.reset();
+          p = await svc.load();
+        }
+      } catch (_) {
+        // network error — keep local state, don't block the hub
+      }
+    }
+
+    if (mounted) setState(() => _progress = p);
   }
 
   @override
@@ -530,30 +602,41 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
             onTapDown: (_) => setState(() => _buttonPressed = true),
             onTapUp: (_) => setState(() => _buttonPressed = false),
             onTapCancel: () => setState(() => _buttonPressed = false),
-            onTap: () async {
+            onTap: !_ctaEnabled ? null : () async {
               SoundService.instance.play('StartActivites.wav');
-              
-              // Await the Story Router flow to completely finish
-              final result = await Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const StoryAiRouter(),
-                ),
-              );
+              final p = _progress;
+              if (p == null) return;
 
-              if (!mounted) return;
-
-              // If the user properly finished the adventure instead of just hitting back, launch the next activity!
-              if (result == true) {
-                // Short micro-delay to let the route pop animations fully dissolve and GC collect the heavy images
-                await Future.delayed(const Duration(milliseconds: 300));
-                
+              if (p.readingPhase != ActivityPhase.done) {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const StoryAiRouter()),
+                );
+              } else if (p.drawingPhase != ActivityPhase.done) {
+                final sessionId = p.sessionId;
+                if (sessionId == null) return;
+                // Fetch the world state from backend (fast DB read) to
+                // reconstruct the drawing task description.
+                final worldState = await StoryAiService().getWorldState(sessionId) ?? {};
                 if (!mounted) return;
-                Navigator.of(context).push(
+                await Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => const MagicDrawScreen(),
+                    builder: (_) => DrawingTaskScreen(
+                      sessionId: sessionId,
+                      worldState: worldState,
+                    ),
+                  ),
+                );
+              } else if (p.sportPhase != ActivityPhase.done) {
+                final childId =
+                    context.read<AuthService>().childProfile?.id ?? '';
+                await Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SportIntroScreen(childId: childId),
                   ),
                 );
               }
+
+              if (mounted) await _loadProgress();
             },
             child: AnimatedScale(
               scale: _buttonPressed ? 0.93 : 1.0,
@@ -561,7 +644,13 @@ class _DailyAdventureHubScreenState extends State<DailyAdventureHubScreen>
                   ? const Duration(milliseconds: 75)
                   : const Duration(milliseconds: 420),
               curve: _buttonPressed ? Curves.easeIn : Curves.elasticOut,
-              child: _CtaButton(shimmerCtrl: _shimmerCtrl, size: size),
+              child: _CtaButton(
+                shimmerCtrl: _shimmerCtrl,
+                size: size,
+                label: _ctaLabel,
+                emoji: _ctaEmoji,
+                enabled: _ctaEnabled,
+              ),
             ),
           ),
         ),
@@ -624,6 +713,7 @@ class _AdventureStepWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isActive = data.status == StepStatus.active;
+    final isDone   = data.status == StepStatus.done;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -640,45 +730,34 @@ class _AdventureStepWidget extends StatelessWidget {
                 height: 70,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  // Active: amber radial fill; Locked: subtle dark fill
-                  gradient: isActive
-                      ? RadialGradient(
-                          colors: [
-                            Color.fromRGBO(255, 184, 77, 0.22 * glowPulse.value + 0.08),
-                            const Color(0x00FFB84D),
-                          ],
-                        )
-                      : const RadialGradient(
-                          colors: [Color(0x0F8080AA), Color(0x04808099)],
-                        ),
+                  gradient: isDone
+                      ? const RadialGradient(colors: [Color(0x3040D080), Color(0x0040C060)])
+                      : isActive
+                          ? RadialGradient(colors: [
+                              Color.fromRGBO(255, 184, 77, 0.22 * glowPulse.value + 0.08),
+                              const Color(0x00FFB84D),
+                            ])
+                          : const RadialGradient(colors: [Color(0x0F8080AA), Color(0x04808099)]),
                   border: Border.all(
-                    color: isActive
-                        ? Color.fromRGBO(255, 184, 77, 0.55 + 0.30 * glowPulse.value)
-                        : _Pal.lockBrd,
-                    width: isActive ? 2.0 : 1.2,
+                    color: isDone
+                        ? const Color(0xFF40C070)
+                        : isActive
+                            ? Color.fromRGBO(255, 184, 77, 0.55 + 0.30 * glowPulse.value)
+                            : _Pal.lockBrd,
+                    width: isDone ? 2.0 : isActive ? 2.0 : 1.2,
                   ),
-                  boxShadow: isActive
-                      ? [
-                          // Inner ring glow
-                          BoxShadow(
-                            color: Color.fromRGBO(255, 190, 80, 0.26 * glowPulse.value),
-                            blurRadius: 14 + 10 * glowPulse.value,
-                            spreadRadius: 0,
-                          ),
-                          // Outer ambient halo
-                          BoxShadow(
-                            color: Color.fromRGBO(255, 150, 30, 0.14 * glowPulse.value),
-                            blurRadius: 36 + 12 * glowPulse.value,
-                            spreadRadius: 4,
-                          ),
-                          // Subtle warm base
-                          const BoxShadow(
-                            color: Color(0x18FF9A00),
-                            blurRadius: 60,
-                            spreadRadius: 10,
-                          ),
+                  boxShadow: isDone
+                      ? const [
+                          BoxShadow(color: Color(0x4040D080), blurRadius: 16, spreadRadius: 2),
+                          BoxShadow(color: Color(0x2020A050), blurRadius: 36, spreadRadius: 4),
                         ]
-                      : null,
+                      : isActive
+                          ? [
+                              BoxShadow(color: Color.fromRGBO(255, 190, 80, 0.26 * glowPulse.value), blurRadius: 14 + 10 * glowPulse.value),
+                              BoxShadow(color: Color.fromRGBO(255, 150, 30, 0.14 * glowPulse.value), blurRadius: 36 + 12 * glowPulse.value, spreadRadius: 4),
+                              const BoxShadow(color: Color(0x18FF9A00), blurRadius: 60, spreadRadius: 10),
+                            ]
+                          : null,
                 ),
                 child: child,
               ),
@@ -687,42 +766,47 @@ class _AdventureStepWidget extends StatelessWidget {
           child: Stack(
             alignment: Alignment.center,
             children: [
-              // Emoji (desaturated + dimmed for locked)
-              isActive
+              // Emoji
+              (isActive || isDone)
                   ? Text(data.emoji, style: const TextStyle(fontSize: 30))
                   : ColorFiltered(
                       colorFilter: const ColorFilter.matrix([
-                        0.33, 0.33, 0.33, 0, 0, // R
-                        0.33, 0.33, 0.33, 0, 0, // G
-                        0.33, 0.33, 0.33, 0, 0, // B
-                        0,    0,    0,    0.45,0, // A — 45% opacity
+                        0.33, 0.33, 0.33, 0, 0,
+                        0.33, 0.33, 0.33, 0, 0,
+                        0.33, 0.33, 0.33, 0, 0,
+                        0,    0,    0,    0.45, 0,
                       ]),
-                      child: Text(data.emoji,
-                          style: const TextStyle(fontSize: 30)),
+                      child: Text(data.emoji, style: const TextStyle(fontSize: 30)),
                     ),
 
-              // Lock badge (locked steps only)
-              if (!isActive)
+              // Done badge — green checkmark
+              if (isDone)
                 Positioned(
-                  bottom: 4,
-                  right: 4,
+                  bottom: 4, right: 4,
                   child: Container(
-                    width: 21,
-                    height: 21,
+                    width: 21, height: 21,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFF1B4332),
+                      border: Border.all(color: const Color(0xFF40C070), width: 1.5),
+                    ),
+                    child: const Icon(Icons.check_rounded, size: 12, color: Color(0xFF40C070)),
+                  ),
+                ),
+
+              // Lock badge — locked steps only
+              if (!isActive && !isDone)
+                Positioned(
+                  bottom: 4, right: 4,
+                  child: Container(
+                    width: 21, height: 21,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: const Color(0xFF1A1660),
                       border: Border.all(color: _Pal.lockBrd, width: 1.2),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x30000000),
-                          blurRadius: 4,
-                          offset: Offset(0, 1),
-                        ),
-                      ],
+                      boxShadow: const [BoxShadow(color: Color(0x30000000), blurRadius: 4, offset: Offset(0, 1))],
                     ),
-                    child: const Icon(Icons.lock_rounded,
-                        size: 11, color: _Pal.lockGrey),
+                    child: const Icon(Icons.lock_rounded, size: 11, color: _Pal.lockGrey),
                   ),
                 ),
             ],
@@ -737,7 +821,7 @@ class _AdventureStepWidget extends StatelessWidget {
           style: GoogleFonts.nunito(
             fontSize: 14,
             fontWeight: FontWeight.w800,
-            color: isActive ? Colors.white : _Pal.lockGrey,
+            color: isDone ? const Color(0xFF6EE89A) : isActive ? Colors.white : _Pal.lockGrey,
             letterSpacing: 0.3,
           ),
           textAlign: TextAlign.center,
@@ -750,7 +834,7 @@ class _AdventureStepWidget extends StatelessWidget {
           style: GoogleFonts.nunito(
             fontSize: 10.5,
             fontWeight: FontWeight.w600,
-            color: isActive ? _Pal.amberSub : _Pal.lockSub,
+            color: isDone ? const Color(0x9940C070) : isActive ? _Pal.amberSub : _Pal.lockSub,
           ),
           textAlign: TextAlign.center,
         ),
@@ -762,18 +846,22 @@ class _AdventureStepWidget extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(50),
-            color: isActive ? _Pal.amberBadge : _Pal.lockBadge,
+            color: isDone
+                ? const Color(0x2040C070)
+                : isActive ? _Pal.amberBadge : _Pal.lockBadge,
             border: Border.all(
-              color: isActive ? _Pal.amberBrd : _Pal.lockBrd,
+              color: isDone
+                  ? const Color(0x8040C070)
+                  : isActive ? _Pal.amberBrd : _Pal.lockBrd,
               width: 1,
             ),
           ),
           child: Text(
-            isActive ? 'START' : 'LOCKED',
+            isDone ? 'DONE' : isActive ? 'START' : 'LOCKED',
             style: GoogleFonts.nunito(
               fontSize: 8,
               fontWeight: FontWeight.w900,
-              color: isActive ? _Pal.amberLight : _Pal.lockGrey,
+              color: isDone ? const Color(0xFF40C070) : isActive ? _Pal.amberLight : _Pal.lockGrey,
               letterSpacing: 1.4,
             ),
           ),
@@ -789,8 +877,17 @@ class _AdventureStepWidget extends StatelessWidget {
 class _CtaButton extends StatelessWidget {
   final AnimationController shimmerCtrl;
   final Size size;
+  final String label;
+  final String emoji;
+  final bool enabled;
 
-  const _CtaButton({required this.shimmerCtrl, required this.size});
+  const _CtaButton({
+    required this.shimmerCtrl,
+    required this.size,
+    required this.label,
+    required this.emoji,
+    required this.enabled,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -925,14 +1022,16 @@ class _CtaButton extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text('📖', style: TextStyle(fontSize: 28)),
+                            Text(emoji, style: const TextStyle(fontSize: 28)),
                             const SizedBox(width: 12),
                             Text(
-                              'Start Story',
+                              label,
                               style: GoogleFonts.nunito(
                                 fontSize: 23,
                                 fontWeight: FontWeight.w900,
-                                color: const Color(0xFF3A1800),
+                                color: enabled
+                                    ? const Color(0xFF3A1800)
+                                    : const Color(0xFF7A6050),
                                 letterSpacing: 0.5,
                                 shadows: const [
                                   Shadow(

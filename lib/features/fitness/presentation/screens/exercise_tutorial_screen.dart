@@ -68,7 +68,7 @@ class ExerciseTutorialScreen extends StatelessWidget {
                           border: Border.all(color: AppTheme.white25, width: 1),
                         ),
                         child: Text(
-                          '${exercise.targetReps} reps',
+                          '${vm.targetReps} reps',
                           style: GoogleFonts.nunito(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,

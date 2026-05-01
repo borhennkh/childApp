@@ -1,18 +1,21 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' show Random, cos, max, min, pi, sin;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, PictureRecorder, ImageByteFormat;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../../../core/services/daily_progress_service.dart';
 import '../../../../core/services/sound_service.dart';
+import '../../../../core/services/story_ai_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/animations/character_animation_controller.dart';
 import '../../../../core/widgets/orson_peek_overlay.dart';
-import '../../../fitness/presentation/screens/exercise_picker_screen.dart';
-import '../../../fitness/presentation/view_models/fitness_view_model.dart';
+import '../../../../core/services/auth_service.dart';
+import '../../../fitness/presentation/screens/sport_intro_screen.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/draw_config.dart';
@@ -1245,6 +1248,11 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       _transformSparks = _buildTransformSparks(snapshot.shapes);
     });
 
+    // Fire AI generation early — runs in parallel with the enchant animation.
+    // The Future is passed through the result screens so the image can appear
+    // whenever it's ready (usually 2-3 min) without blocking the kid.
+    final imageFuture = _generateDrawingImage(snapshot);
+
     // Single controller drives all three phases: enchant → burst → dissolve
     await _enchantCtrl.forward(from: 0);
     if (!mounted) return;
@@ -1264,7 +1272,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         // No route chrome — only the Hero animates
         transitionsBuilder: (_, __, ___, child) => child,
         pageBuilder: (_, __, ___) =>
-            _MagicResultScreen(snapshot: snapshot, prompt: null),
+            _MagicResultScreen(snapshot: snapshot, prompt: null, imageFuture: imageFuture),
       ),
     );
 
@@ -1272,6 +1280,42 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     if (mounted) _startTracking();
 
     _resetTransformState();
+  }
+
+  /// Render the snapshot to a 512×512 PNG and upload to the story API.
+  /// Returns the AI-generated image b64, or null on failure.
+  Future<String?> _generateDrawingImage(_DrawingSnapshot snapshot) async {
+    final sessionId = widget.config.sessionId;
+    if (sessionId == null) return null;
+    try {
+      // Off-screen render: white background + strokes at 512×512
+      const w = 512.0;
+      const h = 512.0;
+      final recorder = PictureRecorder();
+      final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, w, h));
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 0, w, h),
+        Paint()..color = Colors.white,
+      );
+      _PreviewSketchPainter(shapes: snapshot.shapes, magical: false, progress: 1.0)
+          .paint(canvas, const Size(w, h));
+      final picture = recorder.endRecording();
+      final img = await picture.toImage(w.toInt(), h.toInt());
+      final bytes = await img.toByteData(format: ImageByteFormat.png);
+      img.dispose();
+      if (bytes == null) return null;
+      final sketchB64 = base64Encode(bytes.buffer.asUint8List());
+
+      final result = await StoryAiService().submitDrawing(
+        sessionId: sessionId,
+        sketchB64: sketchB64,
+      );
+      final b64 = result?['generated_image_b64'] as String?;
+      return (b64 != null && b64.isNotEmpty) ? b64 : null;
+    } catch (e) {
+      debugPrint('Drawing generation error: $e');
+      return null;
+    }
   }
 
   void _resetTransformState() {
@@ -3419,10 +3463,12 @@ class _MagicResultScreen extends StatefulWidget {
   const _MagicResultScreen({
     required this.snapshot,
     required this.prompt,
+    this.imageFuture,
   });
 
   final _DrawingSnapshot snapshot;
   final String? prompt;
+  final Future<String?>? imageFuture;
 
   @override
   State<_MagicResultScreen> createState() => _MagicResultScreenState();
@@ -3436,6 +3482,20 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
   late final AnimationController _settleCtrl;
   late final AnimationController _promptFadeCtrl;
   late final AnimationController _promptPulseCtrl;
+  late final AnimationController _imageRevealCtrl;
+  late final AnimationController _confettiCtrl;
+  String? _magicImageB64;
+  List<_ConfettiParticle> _confettiParticles = [];
+
+  static const _brewingMessages = [
+    '\u{1F52E} Casting the spell…',
+    '\u{1F3A8} Painting your character…',
+    '✨ Adding magic sparkles…',
+    '\u{1F308} Mixing the colors…',
+    '\u{1F4AB} Almost ready…',
+  ];
+  int _messageIndex = 0;
+  Timer? _messageTimer;
 
   @override
   void initState() {
@@ -3479,6 +3539,52 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
         _promptPulseCtrl.repeat(reverse: true);
       }
     });
+
+    _imageRevealCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+
+    _confettiCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2800),
+    );
+
+    widget.imageFuture?.then((b64) {
+      if (mounted && b64 != null && b64.isNotEmpty) {
+        final rng = Random();
+        const burstColors = [
+          Color(0xFFFF6B6B), Color(0xFFFFD93D), Color(0xFF6BCF7F),
+          Color(0xFF4D96FF), Color(0xFFFF9F43), Color(0xFFE056FD),
+          Colors.white,
+        ];
+        setState(() {
+          _magicImageB64 = b64;
+          _confettiParticles = List.generate(60, (_) {
+            final angle = rng.nextDouble() * 2 * pi;
+            final speed = 0.15 + rng.nextDouble() * 0.85;
+            return _ConfettiParticle(
+              dx: cos(angle) * speed,
+              dy: sin(angle) * speed,
+              size: 3.0 + rng.nextDouble() * 9.0,
+              color: burstColors[rng.nextInt(burstColors.length)],
+            );
+          });
+        });
+        _imageRevealCtrl.forward();
+        _confettiCtrl.forward();
+        DailyProgressService().markDrawingDone();
+      }
+    });
+
+    _messageTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted || _magicImageB64 != null) {
+        _messageTimer?.cancel();
+        return;
+      }
+      setState(() =>
+          _messageIndex = (_messageIndex + 1) % _brewingMessages.length);
+    });
   }
 
   @override
@@ -3489,6 +3595,9 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
     _settleCtrl.dispose();
     _promptFadeCtrl.dispose();
     _promptPulseCtrl.dispose();
+    _imageRevealCtrl.dispose();
+    _confettiCtrl.dispose();
+    _messageTimer?.cancel();
     super.dispose();
   }
 
@@ -3565,6 +3674,8 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
                 if (_promptFadeCtrl.value < 0.01) return const SizedBox.shrink();
                 final fade = _promptFadeCtrl.value;
                 final pulse = _promptPulseCtrl.value; // 0→1→0 (reverse)
+                // Hide the skip button once the AI image is revealed
+                if (_magicImageB64 != null) return const SizedBox.shrink();
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
@@ -3583,38 +3694,14 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
                   },
                   child: Center(
                     child: Opacity(
-                      opacity: fade,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 22,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(22),
-                          color: const Color(0x0AFFFFFF),
-                          border: Border.all(
-                            color: AppTheme.accentAmber.withOpacity(
-                              0.15 + pulse * 0.12,
-                            ),
-                            width: 1,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppTheme.accentAmber.withOpacity(
-                                0.08 + pulse * 0.12,
-                              ),
-                              blurRadius: 12 + pulse * 8,
-                            ),
-                          ],
-                        ),
-                        child: Text(
-                          'Tap to continue',
-                          style: TextStyle(
-                            color: Colors.white.withOpacity(0.60 + pulse * 0.20),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.8,
-                          ),
+                      opacity: fade * 0.6,
+                      child: Text(
+                        'Skip',
+                        style: TextStyle(
+                          color: Colors.white.withOpacity(0.55 + pulse * 0.15),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.6,
                         ),
                       ),
                     ),
@@ -3623,6 +3710,341 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
               },
             ),
           ),
+
+          // "Magic is brewing" pill — visible after animations settle, while AI is generating
+          Positioned(
+            left: 30,
+            right: 30,
+            bottom: 110,
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_settleCtrl, _promptPulseCtrl]),
+              builder: (_, __) {
+                if (_settleCtrl.value < 0.9 || _magicImageB64 != null) {
+                  return const SizedBox.shrink();
+                }
+                final pulse = _promptPulseCtrl.value;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Rotating message with slide-up + fade transition
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 550),
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.5),
+                            end: Offset.zero,
+                          ).animate(CurvedAnimation(
+                            parent: anim,
+                            curve: Curves.easeOut,
+                          )),
+                          child: child,
+                        ),
+                      ),
+                      child: Text(
+                        _brewingMessages[_messageIndex],
+                        key: ValueKey(_messageIndex),
+                        style: GoogleFonts.nunito(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white.withOpacity(0.82 + pulse * 0.18),
+                          letterSpacing: 0.2,
+                          shadows: [
+                            Shadow(
+                              color: const Color(0xFF7C4DFF).withOpacity(0.55),
+                              blurRadius: 14,
+                            ),
+                          ],
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    // Three bouncing dots staggered by 1/3 period
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: List.generate(3, (i) {
+                        final phase = (_promptPulseCtrl.value + i / 3.0) % 1.0;
+                        final bounce = sin(phase * pi).clamp(0.0, 1.0);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          child: Transform.translate(
+                            offset: Offset(0, -8 * bounce),
+                            child: Container(
+                              width: 9,
+                              height: 9,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: AppTheme.accentAmber
+                                    .withOpacity(0.4 + bounce * 0.6),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: AppTheme.accentAmber
+                                        .withOpacity(0.3 * bounce),
+                                    blurRadius: 8,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+
+          // AI image reveal — cinematic full-screen overlay
+          if (_magicImageB64 != null)
+            Positioned.fill(
+              child: AnimatedBuilder(
+                animation: _imageRevealCtrl,
+                builder: (_, __) {
+                  final tFade = CurvedAnimation(
+                    parent: _imageRevealCtrl,
+                    curve: Curves.easeOutCubic,
+                  ).value;
+                  final tScale = Curves.elasticOut
+                      .transform(_imageRevealCtrl.value)
+                      .clamp(0.0, 1.15);
+                  return Opacity(
+                    opacity: tFade.clamp(0.0, 1.0),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final imgSize = constraints.maxWidth * 0.88;
+                        return DecoratedBox(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Color(0xFF0D0620), Color(0xFF080414)],
+                            ),
+                          ),
+                          child: Stack(
+                            children: [
+                              // Confetti burst — only active for 2.8 s after reveal
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: AnimatedBuilder(
+                                    animation: _confettiCtrl,
+                                    builder: (_, __) => CustomPaint(
+                                      painter: _ConfettiPainter(
+                                        progress: _confettiCtrl.value,
+                                        particles: _confettiParticles,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // Main column
+                              SafeArea(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    _DrawingStaggeredStars(
+                                        parentCtrl: _imageRevealCtrl),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      '✨ Your Drawing Came to Life!',
+                                      style: GoogleFonts.nunito(
+                                        fontSize: 19,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                        letterSpacing: 0.3,
+                                        shadows: const [
+                                          Shadow(
+                                            color: Color(0xAAFFD07A),
+                                            blurRadius: 18,
+                                          ),
+                                        ],
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 16),
+                                    // Full-width image with spinning glow border
+                                    Transform.scale(
+                                      scale: tScale,
+                                      child: SizedBox(
+                                        width: imgSize + 6,
+                                        height: imgSize + 6,
+                                        child: Stack(
+                                          children: [
+                                            // Spinning rainbow border
+                                            AnimatedBuilder(
+                                              animation: _bgCtrl,
+                                              builder: (_, __) => CustomPaint(
+                                                painter:
+                                                    _SpinningGlowBorderPainter(
+                                                  progress: _bgCtrl.value,
+                                                ),
+                                                child: const SizedBox.expand(),
+                                              ),
+                                            ),
+                                            // AI image
+                                            Positioned.fill(
+                                              child: Padding(
+                                                padding: const EdgeInsets.all(3),
+                                                child: ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(18),
+                                                  child: Image.memory(
+                                                    base64Decode(_magicImageB64!),
+                                                    fit: BoxFit.cover,
+                                                    gaplessPlayback: true,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            // "Before" sketch thumbnail
+                                            Positioned(
+                                              left: 12,
+                                              bottom: 12,
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                      horizontal: 5,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.black54,
+                                                      borderRadius:
+                                                          BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      'Your drawing',
+                                                      style: GoogleFonts.nunito(
+                                                        fontSize: 9,
+                                                        color: Colors.white70,
+                                                        fontWeight: FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Container(
+                                                    width: 62,
+                                                    height: 62,
+                                                    decoration: BoxDecoration(
+                                                      borderRadius:
+                                                          BorderRadius.circular(9),
+                                                      color: Colors.white,
+                                                      border: Border.all(
+                                                          color: Colors.white,
+                                                          width: 2.5),
+                                                      boxShadow: const [
+                                                        BoxShadow(
+                                                          color: Colors.black38,
+                                                          blurRadius: 10,
+                                                        ),
+                                                      ],
+                                                    ),
+                                                    child: ClipRRect(
+                                                      borderRadius:
+                                                          BorderRadius.circular(7),
+                                                      child: CustomPaint(
+                                                        painter:
+                                                            _PreviewSketchPainter(
+                                                          shapes: widget
+                                                              .snapshot.shapes,
+                                                          magical: false,
+                                                          progress: 1.0,
+                                                        ),
+                                                        child:
+                                                            const SizedBox.expand(),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 22),
+                                    // Pulsing gold continue button
+                                    GestureDetector(
+                                      onTap: () {
+                                        HapticFeedback.mediumImpact();
+                                        SoundService.instance
+                                            .play('StartActivites.wav');
+                                        Navigator.of(context).push(
+                                          PageRouteBuilder<void>(
+                                            transitionDuration: const Duration(
+                                                milliseconds: 400),
+                                            reverseTransitionDuration:
+                                                Duration.zero,
+                                            transitionsBuilder:
+                                                (_, animation, __, child) =>
+                                                    FadeTransition(
+                                                      opacity: animation,
+                                                      child: child,
+                                                    ),
+                                            pageBuilder: (_, __, ___) =>
+                                                const _DrawingCompletionScreen(),
+                                          ),
+                                        );
+                                      },
+                                      child: AnimatedBuilder(
+                                        animation: _promptPulseCtrl,
+                                        builder: (_, __) {
+                                          final p = _promptPulseCtrl.value;
+                                          return Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 34,
+                                              vertical: 14,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(32),
+                                              gradient: const LinearGradient(
+                                                colors: [
+                                                  Color(0xFFFFD07A),
+                                                  Color(0xFFFFAA44),
+                                                ],
+                                              ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: const Color(0xFFFFD07A)
+                                                      .withOpacity(0.3 + p * 0.25),
+                                                  blurRadius: 22 + p * 12,
+                                                  spreadRadius: p * 2,
+                                                ),
+                                              ],
+                                            ),
+                                            child: Text(
+                                              'Amazing!  Continue →',
+                                              style: GoogleFonts.nunito(
+                                                fontSize: 17,
+                                                fontWeight: FontWeight.w800,
+                                                color: const Color(0xFF2D1B00),
+                                                letterSpacing: 0.5,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
+            ),
+
           // Entry flash — fades 1→0 so the screen emerges from white
           Positioned.fill(
             child: IgnorePointer(
@@ -3881,35 +4303,29 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              'Your drawing came to life!',
+                              'Up next: the sports challenge is waiting for you!',
                               style: GoogleFonts.nunito(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
                                 color: AppTheme.white80,
+                                height: 1.55,
                                 letterSpacing: 0.2,
                               ),
                               textAlign: TextAlign.center,
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'Up next: the sports challenge is waiting for you!',
-                              style: GoogleFonts.nunito(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w500,
-                                color: AppTheme.white60,
-                                height: 1.55,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                            SizedBox(height: size.height * 0.062),
+                            SizedBox(height: size.height * 0.06),
                             _DrawingCompletionCta(
                               onTap: () {
                                 HapticFeedback.mediumImpact();
                                 SoundService.instance.play('StartActivites.wav');
+                                final childId = context
+                                    .read<AuthService>()
+                                    .childProfile
+                                    ?.id ?? '';
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) =>
-                                        const ExercisePickerScreen(),
+                                        SportIntroScreen(childId: childId),
                                   ),
                                 );
                               },
@@ -3923,6 +4339,77 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
               );
             },
           ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI ART REVEAL — shown in _DrawingCompletionScreen when image arrives
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _MagicArtReveal extends StatefulWidget {
+  const _MagicArtReveal({super.key, required this.imageB64});
+  final String imageB64;
+
+  @override
+  State<_MagicArtReveal> createState() => _MagicArtRevealState();
+}
+
+class _MagicArtRevealState extends State<_MagicArtReveal>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _ctrl;
+  late Animation<double> _scale;
+  late Animation<double> _fade;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 800))
+      ..forward();
+    _scale = Tween<double>(begin: 0.85, end: 1.0).animate(
+      CurvedAnimation(parent: _ctrl, curve: Curves.easeOutBack),
+    );
+    _fade = CurvedAnimation(parent: _ctrl, curve: Curves.easeOut);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (_, child) => Opacity(
+        opacity: _fade.value,
+        child: Transform.scale(scale: _scale.value, child: child),
+      ),
+      child: Column(
+        children: [
+          Text(
+            '🎨 Your magical art!',
+            style: GoogleFonts.nunito(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.ctaGold,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Image.memory(
+              base64Decode(widget.imageB64),
+              width: 240,
+              height: 240,
+              fit: BoxFit.cover,
+            ),
+          ),
+          const SizedBox(height: 8),
         ],
       ),
     );
@@ -4193,4 +4680,101 @@ class _DrawingCompletionCtaState extends State<_DrawingCompletionCta>
       ),
     );
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CONFETTI BURST — particle data + painter driven by _confettiCtrl (2.8 s)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _ConfettiParticle {
+  const _ConfettiParticle({
+    required this.dx,
+    required this.dy,
+    required this.size,
+    required this.color,
+  });
+  final double dx;
+  final double dy;
+  final double size;
+  final Color color;
+}
+
+class _ConfettiPainter extends CustomPainter {
+  const _ConfettiPainter({required this.progress, required this.particles});
+  final double progress;
+  final List<_ConfettiParticle> particles;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0 || particles.isEmpty) return;
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+    final paint = Paint()..style = PaintingStyle.fill;
+
+    for (final p in particles) {
+      final x = cx + p.dx * progress * size.width * 0.52;
+      final y = cy + p.dy * progress * size.height * 0.52
+          + 110 * progress * progress;
+      final opacity = (1.0 - progress * 0.78).clamp(0.0, 1.0);
+      final radius = (p.size * (1.0 - progress * 0.25)).clamp(0.5, 20.0);
+      paint.color = p.color.withOpacity(opacity);
+      canvas.drawCircle(Offset(x, y), radius, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ConfettiPainter old) =>
+      old.progress != progress;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SPINNING GLOW BORDER — rainbow gradient that rotates around the AI image
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _SpinningGlowBorderPainter extends CustomPainter {
+  const _SpinningGlowBorderPainter({required this.progress});
+  final double progress;
+
+  static const _colors = [
+    Color(0xFFFF6B6B), Color(0xFFFFD93D), Color(0xFF6BCF7F),
+    Color(0xFF4D96FF), Color(0xFFE056FD), Color(0xFFFF9F43),
+    Color(0xFFFF6B6B),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(progress * 2 * pi);
+    canvas.translate(-center.dx, -center.dy);
+
+    final rrect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(1.5, 1.5, size.width - 3, size.height - 3),
+      const Radius.circular(20),
+    );
+    final shader = SweepGradient(colors: _colors)
+        .createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..shader = shader
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 7
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..shader = shader
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _SpinningGlowBorderPainter old) =>
+      old.progress != progress;
 }

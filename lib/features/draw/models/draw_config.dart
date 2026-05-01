@@ -1,14 +1,9 @@
 /// Determines the context in which [MagicDrawScreen] is opened.
-///
-/// Drives the top-bar subtitle now, and the AI integration path later.
-/// Canvas logic in [MagicDrawScreen] is never touched when adding new modes.
 enum DrawMode {
   /// No predefined task. The child draws freely.
-  /// Future path: drawing → auto-detect subject → AI generation.
   freeExplore,
 
   /// The child has been given a specific drawing prompt (e.g. "Draw a cat").
-  /// Future path: prompt + drawing → AI generation (no detection step).
   dailyTask,
 }
 
@@ -17,18 +12,21 @@ class DrawConfig {
   final DrawMode mode;
 
   /// Shown as the subtitle in the drawing screen's top bar when non-null.
-  /// Only meaningful in [DrawMode.dailyTask].
   final String? taskPrompt;
 
-  const DrawConfig._({required this.mode, this.taskPrompt});
+  /// Session ID used to upload the finished sketch and generate an AI image.
+  /// Null when the drawing is unrelated to a story session (freeExplore).
+  final String? sessionId;
 
-  /// Free exploration — no task, no prompt.
+  const DrawConfig._({required this.mode, this.taskPrompt, this.sessionId});
+
   const DrawConfig.freeExplore()
       : mode = DrawMode.freeExplore,
-        taskPrompt = null;
+        taskPrompt = null,
+        sessionId = null;
 
-  /// Guided daily task. Supply [prompt] to show it in the top bar.
-  const DrawConfig.dailyTask({String? prompt})
+  const DrawConfig.dailyTask({String? prompt, String? sessionId})
       : mode = DrawMode.dailyTask,
-        taskPrompt = prompt;
+        taskPrompt = prompt,
+        sessionId = sessionId;
 }
