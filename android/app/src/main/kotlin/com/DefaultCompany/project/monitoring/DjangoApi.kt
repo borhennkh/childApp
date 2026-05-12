@@ -1,0 +1,242 @@
+package com.DefaultCompany.project.monitoring
+
+import android.app.AppOpsManager
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.Log
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+object DjangoApi {
+    private const val TAG = "DjangoApi"
+    private val JSON = "application/json; charset=utf-8".toMediaType()
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun base(ctx: Context): String? = MonitoringPrefs.getApiBase(ctx)
+
+    private fun deviceId(ctx: Context): String? = MonitoringPrefs.getDeviceId(ctx)
+
+    fun fetchPendingCommands(context: Context): JSONArray {
+        val b = base(context) ?: return JSONArray()
+        val did = deviceId(context) ?: return JSONArray()
+        val url = "$b/commands/pending?device_id=${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return JSONArray()
+                val body = resp.body?.string() ?: return JSONArray()
+                val root = JSONObject(body)
+                root.optJSONArray("commands") ?: JSONArray()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchPendingCommands: $e")
+            JSONArray()
+        }
+    }
+
+    fun postCommandStatus(context: Context, commandId: String, status: String): Boolean {
+        val b = base(context) ?: return false
+        val body = JSONObject()
+            .put("command_id", commandId)
+            .put("status", status)
+            .toString()
+            .toRequestBody(JSON)
+        val req = Request.Builder().url("$b/commands/status").post(body).build()
+        return try {
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "postCommandStatus: $e")
+            false
+        }
+    }
+
+    fun updateDeviceStatus(context: Context): Boolean {
+        val b = base(context) ?: return false
+        val did = deviceId(context) ?: return false
+        val body = JSONObject()
+            .put("device_id", did)
+            .put("is_online", true)
+            .put("usage_access_granted", hasUsageAccess(context))
+            .put("accessibility_enabled", isAccessibilityEnabled(context))
+            .put("battery_ignored", isBatteryOptimizationIgnored(context))
+            .toString()
+            .toRequestBody(JSON)
+        val req = Request.Builder().url("$b/start/update-status").post(body).build()
+        return try {
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "updateDeviceStatus: $e")
+            false
+        }
+    }
+
+    // ── Permission probes ──────────────────────────────────────────────────
+    // Mirror the same checks MainActivity does for Flutter, but callable from
+    // the background service so the heartbeat can report them.
+
+    private fun hasUsageAccess(ctx: Context): Boolean {
+        val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+            ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                ctx.packageName,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                ctx.packageName,
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun isAccessibilityEnabled(ctx: Context): Boolean {
+        val serviceId =
+            "${ctx.packageName}/com.DefaultCompany.project.service.BlockingAccessibilityService"
+        val enabled = Settings.Secure.getString(
+            ctx.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabled)
+        while (splitter.hasNext()) {
+            if (splitter.next().equals(serviceId, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun isBatteryOptimizationIgnored(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+    }
+
+    fun fetchBlockedAppsArray(context: Context): JSONArray {
+        val b = base(context) ?: return JSONArray()
+        val did = deviceId(context) ?: return JSONArray()
+        val url = "$b/commands/blocked?device_id=${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return JSONArray()
+                val raw = resp.body?.string() ?: return JSONArray()
+                JSONObject(raw).optJSONArray("blocked_apps") ?: JSONArray()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchBlockedAppsArray: $e")
+            JSONArray()
+        }
+    }
+
+    /** GET /commands/limits/<device_id>. Returns the active per-app limits
+     *  configured by the parent (Layer 2), used to drive LIMITED enforcement. */
+    fun fetchLimitsArray(context: Context): JSONArray {
+        val b = base(context) ?: return JSONArray()
+        val did = deviceId(context) ?: return JSONArray()
+        val url = "$b/commands/limits/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return JSONArray()
+                val raw = resp.body?.string() ?: return JSONArray()
+                JSONObject(raw).optJSONArray("limits") ?: JSONArray()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchLimitsArray: $e")
+            JSONArray()
+        }
+    }
+
+    /** Variant of postBlockedAttempt that lets the caller pass a richer reason
+     *  code (e.g. DAILY_BUDGET_REACHED, OUTSIDE_ALLOWED_HOURS) so the parent
+     *  side can later distinguish parental blocks from limit-driven blocks. */
+    fun postBlockedAttempt(
+        context: Context,
+        packageName: String,
+        appName: String,
+        reason: String,
+    ): Boolean {
+        val b = base(context) ?: return false
+        val did = deviceId(context) ?: return false
+        val body = JSONObject()
+            .put("device_id", did)
+            .put("package_name", packageName)
+            .put("app_name", appName)
+            .put("timestamp", System.currentTimeMillis())
+            .put("reason", reason)
+            .toString()
+            .toRequestBody(JSON)
+        val req = Request.Builder().url("$b/reports/blocked-attempt").post(body).build()
+        return try {
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "postBlockedAttempt(reason=$reason): $e")
+            false
+        }
+    }
+
+    fun reportBlockedAttemptBackground(
+        context: Context,
+        packageName: String,
+        appName: String,
+        reason: String,
+    ) {
+        Thread {
+            postBlockedAttempt(context.applicationContext, packageName, appName, reason)
+        }.start()
+    }
+
+    fun postAppUsage(context: Context, payload: JSONObject): Boolean {
+        val b = base(context) ?: return false
+        val body = payload.toString().toRequestBody(JSON)
+        val req = Request.Builder().url("$b/reports/app-usage").post(body).build()
+        return try {
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "postAppUsage: $e")
+            false
+        }
+    }
+
+    fun pushInstalledApps(context: Context, apps: org.json.JSONArray): Boolean {
+        val b = base(context) ?: return false
+        val did = deviceId(context) ?: return false
+        val body = JSONObject()
+            .put("apps", apps)
+            .toString()
+            .toRequestBody(JSON)
+        val req = Request.Builder().url("$b/start/apps/$did").post(body).build()
+        return try {
+            client.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "pushInstalledApps: $e")
+            false
+        }
+    }
+
+    fun pushInstalledAppsBackground(context: Context) {
+        Thread {
+            val apps = InstalledAppsHelper.getAppsAsJson(context.applicationContext)
+            pushInstalledApps(context.applicationContext, apps)
+        }.start()
+    }
+}

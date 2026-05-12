@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">project</string>
+    <string name="game_view_content_description">Game view</string>
+    <string name="accessibility_service_description">SmartScreens uses this service to return to the home screen when a parent-blocked app opens. Enable it in Settings to enforce blocks in real time.</string>
+</resources>
