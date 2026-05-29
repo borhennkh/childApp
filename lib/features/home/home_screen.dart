@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
 
 import '../adventure_hub/daily_adventure_hub_screen.dart';
+import '../bonding/screens/family_vault_screen.dart';
+import '../bonding/screens/kudos_inbox_screen.dart';
 import '../draw/models/draw_config.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../permissions/permissions_setup_screen.dart';
@@ -285,6 +287,48 @@ class _HomePageState extends State<HomePage>
                 ),
                 child: const Center(
                   child: Icon(Icons.menu_book_rounded, color: Colors.white, size: 26),
+                ),
+              ),
+            ),
+          ),
+
+          // ── Bonding button (below library) ─────────────────────────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 80,
+            left: 20,
+            child: GestureDetector(
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const FamilyVaultScreen(),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFEC4899), Color(0xFFDB2777)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFDB2777).withOpacity(0.45),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(Icons.favorite_rounded, color: Colors.white, size: 26),
                 ),
               ),
             ),

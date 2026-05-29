@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/services/daily_progress_service.dart';
 import '../../../../core/services/story_ai_service.dart';
+import '../../bonding/data/activity_reward.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../widgets/story_shared_widgets.dart';
 import 'story_completion_screen.dart';
@@ -172,6 +173,7 @@ class _BeatScreenState extends State<BeatScreen>
 
     if (result['completed'] == true) {
       await DailyProgressService().markReadingDone();
+      if (mounted) await ActivityReward.grant(context, 'STORY');
       final worldState = await _service.getWorldState(widget.sessionId);
       if (!mounted) return;
       final done = await Navigator.pushReplacement(

@@ -6,8 +6,22 @@ import 'package:provider/provider.dart';
 import '../data/bonding_repository.dart';
 import '../models/bonding_models.dart';
 
-class KudosInboxScreen extends StatelessWidget {
+class KudosInboxScreen extends StatefulWidget {
   const KudosInboxScreen({super.key});
+
+  @override
+  State<KudosInboxScreen> createState() => _KudosInboxScreenState();
+}
+
+class _KudosInboxScreenState extends State<KudosInboxScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // Refresh on open so kudos sent by the parent after launch appear.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<BondingRepository>().refreshAll();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {

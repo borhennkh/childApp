@@ -15,6 +15,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/animations/character_animation_controller.dart';
 import '../../../../core/widgets/orson_peek_overlay.dart';
 import '../../../../core/services/auth_service.dart';
+import '../../../bonding/data/activity_reward.dart';
 import '../../../fitness/presentation/screens/sport_intro_screen.dart';
 import 'package:provider/provider.dart';
 
@@ -3574,6 +3575,7 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
         _imageRevealCtrl.forward();
         _confettiCtrl.forward();
         DailyProgressService().markDrawingDone();
+        if (mounted) ActivityReward.grant(context, 'DRAWING');
       }
     });
 

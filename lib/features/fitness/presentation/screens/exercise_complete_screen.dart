@@ -10,6 +10,7 @@ import 'package:rive/rive.dart' hide Animation;
 import '../../../../core/services/daily_progress_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../view_models/fitness_view_model.dart';
+import '../../../bonding/data/activity_reward.dart';
 import 'exercise_countdown_screen.dart';
 
 class ExerciseCompleteScreen extends StatefulWidget {
@@ -269,11 +270,14 @@ class _ExerciseCompleteScreenState extends State<ExerciseCompleteScreen>
                               const SizedBox(height: 12),
                               _OutlineButton(
                                 label: 'Done',
-                                onTap: () {
+                                onTap: () async {
                                   HapticFeedback.lightImpact();
                                   vm.resetSession();
                                   DailyProgressService().markSportDone();
-                                  Navigator.of(context).popUntil((r) => r.isFirst);
+                                  await ActivityReward.grant(context, 'FITNESS');
+                                  if (context.mounted) {
+                                    Navigator.of(context).popUntil((r) => r.isFirst);
+                                  }
                                 },
                               ),
                             ],

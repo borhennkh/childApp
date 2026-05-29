@@ -10,7 +10,7 @@ import '../models/bonding_models.dart';
 
 class BondingApi {
   BondingApi() : _dio = Dio(BaseOptions(
-          baseUrl: AppConstants.djangoBaseUrl,
+          baseUrl: AppConstants.djangoBaseUrl.endsWith('/') ? AppConstants.djangoBaseUrl : '${AppConstants.djangoBaseUrl}/',
           connectTimeout: const Duration(seconds: 20),
           receiveTimeout: const Duration(seconds: 20),
           contentType: Headers.jsonContentType,
@@ -21,7 +21,7 @@ class BondingApi {
 
   // ── Bonding config ────────────────────────────────────────────────────
   Future<BondingConfig> bondingConfig(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/core/pairing/$pairingId/bonding-config');
+    final r = await _dio.get('v2/gamification/core/pairing/$pairingId/bonding-config');
     if (r.statusCode == 200 && r.data is Map) {
       return BondingConfig.fromJson(Map<String, dynamic>.from(r.data as Map));
     }
@@ -30,7 +30,7 @@ class BondingApi {
 
   // ── Vault ─────────────────────────────────────────────────────────────
   Future<FamilyVault?> vaultFor(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/vault/$pairingId');
+    final r = await _dio.get('v2/gamification/vault/$pairingId');
     if (r.statusCode == 200 && r.data is Map) {
       return FamilyVault.fromJson(Map<String, dynamic>.from(r.data as Map));
     }
@@ -39,7 +39,7 @@ class BondingApi {
 
   // ── Kudos ─────────────────────────────────────────────────────────────
   Future<List<Kudos>> kudosFor(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/kudos/$pairingId');
+    final r = await _dio.get('v2/gamification/kudos/$pairingId');
     if (r.statusCode == 200 && r.data is List) {
       return (r.data as List)
           .map((e) => Kudos.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -49,7 +49,7 @@ class BondingApi {
   }
 
   Future<int> unseenKudosCount(String recipientId) async {
-    final r = await _dio.get('/v2/gamification/kudos/unseen/$recipientId');
+    final r = await _dio.get('v2/gamification/kudos/unseen/$recipientId');
     if (r.statusCode == 200 && r.data is Map) {
       return ((r.data as Map)['unseen'] ?? 0) as int;
     }
@@ -57,12 +57,12 @@ class BondingApi {
   }
 
   Future<void> markKudosSeen(String kudosId) async {
-    await _dio.patch('/v2/gamification/kudos/$kudosId/seen');
+    await _dio.patch('v2/gamification/kudos/$kudosId/seen');
   }
 
   // ── Streaks ───────────────────────────────────────────────────────────
   Future<List<FamilyStreak>> streaksFor(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/streak/$pairingId');
+    final r = await _dio.get('v2/gamification/streak/$pairingId');
     if (r.statusCode == 200 && r.data is List) {
       return (r.data as List)
           .map((e) => FamilyStreak.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -73,7 +73,7 @@ class BondingApi {
 
   // ── Surprise Gifts ────────────────────────────────────────────────────
   Future<List<SurpriseGift>> giftHistory(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/surprise/history/$pairingId');
+    final r = await _dio.get('v2/gamification/surprise/history/$pairingId');
     if (r.statusCode == 200 && r.data is List) {
       return (r.data as List)
           .map((e) => SurpriseGift.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -83,12 +83,12 @@ class BondingApi {
   }
 
   Future<void> markGiftSeen(String giftId) async {
-    await _dio.patch('/v2/gamification/surprise/$giftId/seen');
+    await _dio.patch('v2/gamification/surprise/$giftId/seen');
   }
 
   // ── Co-Adventures ─────────────────────────────────────────────────────
   Future<List<CoAdventure>> activeAdventures(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/co-adventure/active/$pairingId');
+    final r = await _dio.get('v2/gamification/co-adventure/active/$pairingId');
     if (r.statusCode == 200 && r.data is List) {
       return (r.data as List)
           .map((e) => CoAdventure.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -98,7 +98,7 @@ class BondingApi {
   }
 
   Future<List<CoAdventure>> adventureLog(String pairingId) async {
-    final r = await _dio.get('/v2/gamification/co-adventure/log/$pairingId');
+    final r = await _dio.get('v2/gamification/co-adventure/log/$pairingId');
     if (r.statusCode == 200 && r.data is List) {
       return (r.data as List)
           .map((e) => CoAdventure.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -108,7 +108,127 @@ class BondingApi {
   }
 
   Future<void> childCompleteAdventure(String advId) async {
-    await _dio.patch('/v2/gamification/co-adventure/$advId/child-complete');
+    await _dio.patch('v2/gamification/co-adventure/$advId/child-complete');
+  }
+
+  // ── Stars / Gems score ─────────────────────────────────────────────────
+  Future<Map<String, int>> score(String pairingId) async {
+    final r = await _dio.get('v2/gamification/score/$pairingId');
+    // ignore: avoid_print
+    print('🏅 score() status=${r.statusCode} body=${r.data}');
+    if (r.statusCode == 200 && r.data is Map) {
+      final m = Map<String, dynamic>.from(r.data as Map);
+      return {
+        'stars': (m['stars'] ?? 0) as int,
+        'gems': (m['gems'] ?? 0) as int,
+      };
+    }
+    return const {'stars': 0, 'gems': 0};
+  }
+
+  // ── Shop: wallet ────────────────────────────────────────────────────────
+  Future<Map<String, int>> wallet(String pairingId) async {
+    final r = await _dio.get('v2/gamification/wallet/$pairingId');
+    if (r.statusCode == 200 && r.data is Map) {
+      final m = Map<String, dynamic>.from(r.data as Map);
+      return {'stars': (m['stars'] ?? 0) as int, 'gems': (m['gems'] ?? 0) as int};
+    }
+    return const {'stars': 0, 'gems': 0};
+  }
+
+  // ── Shop: blocked apps (from the monitoring commands surface) ─────────────
+  Future<List<Map<String, dynamic>>> blockedApps(String deviceId) async {
+    final r = await _dio.get('commands/blocked', queryParameters: {'device_id': deviceId});
+    if (r.statusCode == 200 && r.data is Map) {
+      final list = (r.data as Map)['blocked_apps'] as List? ?? const [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  // ── Shop: time passes (Stars -> blocked-app time) ─────────────────────────
+  Future<Map<String, dynamic>> requestTimePass({
+    required String pairingId,
+    required String deviceId,
+    required String packageName,
+    required String appName,
+    required int minutes,
+  }) async {
+    final r = await _dio.post('v2/gamification/timepass/request', data: {
+      'pairing_id': pairingId,
+      'device_id': deviceId,
+      'package_name': packageName,
+      'app_name': appName,
+      'minutes': minutes,
+    });
+    if ((r.statusCode == 201 || r.statusCode == 200) && r.data is Map) {
+      return Map<String, dynamic>.from(r.data as Map);
+    }
+    return {'detail': (r.data is Map) ? (r.data as Map)['detail'] : 'error'};
+  }
+
+  Future<List<Map<String, dynamic>>> timePasses(String pairingId) async {
+    final r = await _dio.get('v2/gamification/timepass/$pairingId');
+    if (r.statusCode == 200 && r.data is List) {
+      return (r.data as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  // ── Shop: prizes (Gems/Stars -> real-life rewards) ────────────────────────
+  Future<List<Map<String, dynamic>>> prizes(String pairingId) async {
+    final r = await _dio.get('v2/gamification/prizes/$pairingId');
+    if (r.statusCode == 200 && r.data is List) {
+      return (r.data as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> redeemPrize({
+    required String pairingId,
+    required String prizeId,
+    required String currency, // 'GEMS' | 'STARS'
+  }) async {
+    final r = await _dio.post('v2/gamification/prizes/redeem', data: {
+      'pairing_id': pairingId,
+      'prize_id': prizeId,
+      'currency': currency,
+    });
+    if ((r.statusCode == 201 || r.statusCode == 200) && r.data is Map) {
+      return Map<String, dynamic>.from(r.data as Map);
+    }
+    return {'detail': (r.data is Map) ? (r.data as Map)['detail'] : 'error'};
+  }
+
+  Future<List<Map<String, dynamic>>> redemptions(String pairingId) async {
+    final r = await _dio.get('v2/gamification/redemptions/$pairingId');
+    if (r.statusCode == 200 && r.data is List) {
+      return (r.data as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<void> confirmReceived(String redemptionId) async {
+    await _dio.post('v2/gamification/redemptions/$redemptionId/received');
+  }
+
+  // ── Daily activity reward (reading / drawing / fitness) ─────────────────
+  Future<Map<String, dynamic>> completeActivity({
+    required String pairingId,
+    required String childId,
+    required String activityType,
+  }) async {
+    final r = await _dio.post('v2/gamification/activity/complete', data: {
+      'pairing_id': pairingId,
+      'child_id': childId,
+      'activity_type': activityType,
+    });
+    // ignore: avoid_print
+    print('🎯 completeActivity($activityType) status=${r.statusCode} body=${r.data}');
+    if (r.statusCode == 200 && r.data is Map) {
+      return Map<String, dynamic>.from(r.data as Map);
+    }
+    return const {};
   }
 
   // ── Engagement scoring ─────────────────────────────────────────────────
@@ -119,7 +239,7 @@ class BondingApi {
     required Map<String, dynamic> signals,
     int rewardStars = 0,
   }) async {
-    final r = await _dio.post('/v2/gamification/engagement/score', data: {
+    final r = await _dio.post('v2/gamification/engagement/score', data: {
       'pairing_id': pairingId,
       'child_id': childId,
       'activity_type': activityType,
@@ -132,3 +252,4 @@ class BondingApi {
     return const {};
   }
 }
+

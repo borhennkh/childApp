@@ -7,7 +7,7 @@ class AppConstants {
 
   static const String djangoBaseUrl = String.fromEnvironment(
     'DJANGO_BASE_URL',
-    defaultValue: 'http://10.0.2.2:8001/api',
+    defaultValue: 'http://10.0.2.2:8001/api/',
   );
 
   static const String storytellerBaseUrl = String.fromEnvironment(

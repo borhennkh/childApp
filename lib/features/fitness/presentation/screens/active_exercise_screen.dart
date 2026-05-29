@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:rive/rive.dart' hide Animation, PaintingStyle;
 
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/emulator_detector.dart';
 import '../view_models/fitness_view_model.dart';
 import '../widgets/exercise_game_view.dart';
 import 'exercise_complete_screen.dart';
@@ -97,7 +98,12 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _vm.startNativeListening();
+      // On a real device, start the MediaPipe event stream.
+      // On the emulator there is no native camera channel, so we skip this
+      // to avoid a MissingPluginException crash.
+      if (!EmulatorDetector.isEmulator) {
+        _vm.startNativeListening();
+      }
       _setMascotSpeech('GO! 🚀', duration: const Duration(milliseconds: 1500));
       // Enable pose hints after 2 s so "GO!" isn't killed immediately
       Timer(const Duration(seconds: 2), () {
@@ -382,7 +388,10 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
   @override
   void dispose() {
     _vm.removeListener(_onVmChanged);
-    _vm.stopNativeListening();
+    // Only stop the native stream if we actually started it.
+    if (!EmulatorDetector.isEmulator) {
+      _vm.stopNativeListening();
+    }
     _idleSpeechTimer?.cancel();
     _mascotSpeechTimer?.cancel();
     _idleWatchTimer?.cancel();
@@ -418,16 +427,27 @@ class _ActiveExerciseScreenState extends State<ActiveExerciseScreen> {
         body: Stack(
           children: [
 
-            // ── [0] Camera — native PlatformView (CameraX + MediaPipe) ──────
+            // ── [0] Camera / emulator backdrop ───────────────────────────────
             Positioned.fill(
-              child: Platform.isAndroid
-                  ? AndroidView(
-                      viewType: 'pose_camera_view',
-                      layoutDirection: TextDirection.ltr,
-                      creationParams: {'exerciseId': exercise.id},
-                      creationParamsCodec: const StandardMessageCodec(),
+              child: EmulatorDetector.isEmulator
+                  // ── Emulator: gradient backdrop + tap-to-rep zone ──────────
+                  ? _EmulatorTapZone(
+                      targetReps: vm.targetReps,
+                      repCount: vm.repCount,
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        context.read<FitnessViewModel>().simulateRep();
+                      },
                     )
-                  : const ColoredBox(color: Colors.black),
+                  // ── Real device: native CameraX + MediaPipe ────────────────
+                  : Platform.isAndroid
+                      ? AndroidView(
+                          viewType: 'pose_camera_view',
+                          layoutDirection: TextDirection.ltr,
+                          creationParams: {'exerciseId': exercise.id},
+                          creationParamsCodec: const StandardMessageCodec(),
+                        )
+                      : const ColoredBox(color: Colors.black),
             ),
 
             // ── [1] Top bar ───────────────────────────────────────────────
@@ -928,6 +948,162 @@ class _ThinProgressBar extends StatelessWidget {
         minHeight: 5,
         backgroundColor: Colors.white.withValues(alpha: 0.12),
         valueColor: AlwaysStoppedAnimation<Color>(_colorAt(p)),
+      ),
+    );
+  }
+}
+
+// ───────────────────────────────────────────────────────────────────────────────
+// EMULATOR TAP ZONE  (replaces the native camera on emulators)
+// Each tap counts as one completed rep. Shows a pulsing hint so the child
+// knows what to do.
+// ───────────────────────────────────────────────────────────────────────────────
+
+class _EmulatorTapZone extends StatefulWidget {
+  final int targetReps;
+  final int repCount;
+  final VoidCallback onTap;
+
+  const _EmulatorTapZone({
+    required this.targetReps,
+    required this.repCount,
+    required this.onTap,
+  });
+
+  @override
+  State<_EmulatorTapZone> createState() => _EmulatorTapZoneState();
+}
+
+class _EmulatorTapZoneState extends State<_EmulatorTapZone>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+  late final Animation<double> _pulseAnim;
+
+  // Flash feedback on tap
+  bool _flashing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+    _pulseAnim = Tween<double>(begin: 0.85, end: 1.0).animate(
+      CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    widget.onTap();
+    setState(() => _flashing = true);
+    Future.delayed(const Duration(milliseconds: 120), () {
+      if (mounted) setState(() => _flashing = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final remaining = (widget.targetReps - widget.repCount).clamp(0, widget.targetReps);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _handleTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: _flashing
+                ? [
+                    const Color(0xFF3A1C8A),
+                    const Color(0xFF1A0D5C),
+                  ]
+                : [
+                    const Color(0xFF1A0A4F),
+                    const Color(0xFF0D0730),
+                  ],
+          ),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Pulsing tap icon
+              ScaleTransition(
+                scale: _pulseAnim,
+                child: Container(
+                  width: 110,
+                  height: 110,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppTheme.ctaGold.withValues(alpha: 0.15),
+                    border: Border.all(
+                      color: AppTheme.ctaGold.withValues(alpha: 0.6),
+                      width: 3,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppTheme.ctaGold.withValues(alpha: 0.25),
+                        blurRadius: 32,
+                        spreadRadius: 4,
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.touch_app_rounded,
+                    size: 52,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                'TAP TO DO A REP',
+                style: GoogleFonts.nunito(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
+                  color: AppTheme.ctaGold,
+                  letterSpacing: 1.4,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '$remaining more to go!',
+                style: GoogleFonts.nunito(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white54,
+                ),
+              ),
+              const SizedBox(height: 12),
+              // Small emulator badge so it's clear this is a dev mode
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white10,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: Colors.white24),
+                ),
+                child: Text(
+                  '🤖  Emulator mode',
+                  style: GoogleFonts.nunito(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white38,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

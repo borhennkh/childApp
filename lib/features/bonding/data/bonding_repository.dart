@@ -25,7 +25,9 @@ class BondingRepository extends ChangeNotifier {
     if (_pairingId == pairingId && _childId == childId) return;
     _pairingId = pairingId;
     _childId = childId;
-    refreshAll();
+    // Defer the refresh so this can be safely called from a provider `update`
+    // / widget build without triggering notifyListeners during build.
+    Future.microtask(refreshAll);
   }
 
   // ── Cached state ──────────────────────────────────────────────────────
@@ -36,9 +38,14 @@ class BondingRepository extends ChangeNotifier {
   List<FamilyStreak> _streaks = const [];
   List<CoAdventure> _active = const [];
   List<SurpriseGift> _pendingGifts = const [];
+  int _stars = 0;
+  int _gems = 0;
   bool _loading = false;
   String? _error;
 
+  int get stars => _stars;
+  int get gems => _gems;
+  String? get pairingId => _pairingId;
   BondingConfig get config => _config;
   FamilyVault? get vault => _vault;
   List<Kudos> get kudos => _kudos;
@@ -53,12 +60,18 @@ class BondingRepository extends ChangeNotifier {
 
   // ── Refresh ───────────────────────────────────────────────────────────
   Future<void> refreshAll() async {
-    if (_pairingId == null || _childId == null) return;
+    if (_pairingId == null || _childId == null) {
+      debugPrint('🟡 BondingRepository.refreshAll skipped — identity not bound '
+          '(pairingId=$_pairingId, childId=$_childId)');
+      return;
+    }
+    debugPrint('🔄 BondingRepository.refreshAll for pairingId=$_pairingId');
     _loading = true;
     _error = null;
     notifyListeners();
     try {
       _config = await _api.bondingConfig(_pairingId!);
+      debugPrint('   bondingConfig.bondingEnabled=${_config.bondingEnabled}');
       // Don't fetch the rest if disabled — saves a few requests.
       if (_config.bondingEnabled) {
         final results = await Future.wait<dynamic>([
@@ -68,6 +81,7 @@ class BondingRepository extends ChangeNotifier {
           _api.streaksFor(_pairingId!),
           _api.activeAdventures(_pairingId!),
           _api.giftHistory(_pairingId!),
+          _api.score(_pairingId!),
         ]);
         _vault = results[0] as FamilyVault?;
         _kudos = results[1] as List<Kudos>;
@@ -76,9 +90,16 @@ class BondingRepository extends ChangeNotifier {
         _active = results[4] as List<CoAdventure>;
         final gifts = results[5] as List<SurpriseGift>;
         _pendingGifts = gifts.where((g) => g.status == 'PENDING').toList();
+        final sc = results[6] as Map<String, int>;
+        _stars = sc['stars'] ?? 0;
+        _gems = sc['gems'] ?? 0;
+        debugPrint('   loaded: vault=${_vault != null}, kudos=${_kudos.length}, '
+            'streaks=${_streaks.length}, adventures=${_active.length}, '
+            'gifts=${_pendingGifts.length}, stars=$_stars, gems=$_gems');
       }
     } catch (e) {
       _error = e.toString();
+      debugPrint('🔴 BondingRepository.refreshAll error: $e');
     } finally {
       _loading = false;
       notifyListeners();
@@ -100,6 +121,23 @@ class BondingRepository extends ChangeNotifier {
   Future<void> markAdventureChildDone(String advId) async {
     await _api.childCompleteAdventure(advId);
     await refreshAll();
+  }
+
+  /// Reward the child for finishing a main activity (reading/drawing/fitness).
+  /// Returns the backend reward result ({stars_awarded, gems_awarded,
+  /// first_time_today, all_three_bonus}) and refreshes the cached state.
+  Future<Map<String, dynamic>> completeActivity(String activityType) async {
+    if (_pairingId == null || _childId == null) {
+      debugPrint('🟡 completeActivity skipped — identity not bound');
+      return const {};
+    }
+    final res = await _api.completeActivity(
+      pairingId: _pairingId!,
+      childId: _childId!,
+      activityType: activityType,
+    );
+    await refreshAll();
+    return res;
   }
 
   Future<Map<String, dynamic>> reportEngagement({

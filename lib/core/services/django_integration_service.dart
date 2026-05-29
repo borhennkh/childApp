@@ -13,7 +13,7 @@ class DjangoIntegrationService {
 
   static final Dio _dio = Dio(
     BaseOptions(
-      baseUrl: AppConstants.djangoBaseUrl,
+      baseUrl: AppConstants.djangoBaseUrl.endsWith('/') ? AppConstants.djangoBaseUrl : '${AppConstants.djangoBaseUrl}/',
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 15),
       headers: {'Content-Type': 'application/json'},
@@ -43,7 +43,7 @@ class DjangoIntegrationService {
         'child_name': childProfile.name,
         'device_model': _deviceModelLabel(),
       };
-      final res = await _dio.post<Map<String, dynamic>>('/start/register', data: body);
+      final res = await _dio.post<Map<String, dynamic>>('start/register', data: body);
       if (res.statusCode == 200 && res.data?['status'] == 'ok') {
         debugPrint('✅ Django device register ok');
       } else {

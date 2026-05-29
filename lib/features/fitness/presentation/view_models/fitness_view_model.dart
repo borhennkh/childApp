@@ -119,6 +119,18 @@ class FitnessViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// ── Emulator tap-mode ──────────────────────────────────────────────────────
+  /// Increments the rep count by 1 without requiring the native camera/MediaPipe
+  /// pipeline. Call this when the child taps the screen on an emulator.
+  void simulateRep() {
+    if (sessionState != FitnessSessionState.active) return;
+    repCount++;
+    if (repCount >= targetReps) {
+      sessionState = FitnessSessionState.completed;
+    }
+    notifyListeners();
+  }
+
   // ── Native service lifecycle ───────────────────────────────────────────────
 
   void startNativeListening() {

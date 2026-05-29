@@ -55,6 +55,7 @@ dependencies:
   json_annotation: ^4.8.1
   wakelock_plus: ^1.4.0
   audioplayers: ^6.0.0
+  device_info_plus: ^10.1.0
 
 
 dev_dependencies:
