@@ -81,7 +81,7 @@ class BondingRepository extends ChangeNotifier {
           _api.streaksFor(_pairingId!),
           _api.activeAdventures(_pairingId!),
           _api.giftHistory(_pairingId!),
-          _api.score(_pairingId!),
+          _api.wallet(_pairingId!), // spendable balance (earned minus shop spends)
         ]);
         _vault = results[0] as FamilyVault?;
         _kudos = results[1] as List<Kudos>;
