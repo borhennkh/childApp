@@ -6,6 +6,7 @@ import 'dart:ui' show ImageFilter, PictureRecorder, ImageByteFormat;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../core/services/daily_progress_service.dart';
@@ -48,6 +49,47 @@ class _PortalTokens {
 enum _DrawColor { blue, green, yellow, red }
 
 enum _LoopSound { none, drawing, erasing }
+
+enum _DrawStyle { watercolor, anime, cartoon, realistic }
+
+extension _DrawStyleX on _DrawStyle {
+  String get apiKey => const {
+    _DrawStyle.watercolor: 'watercolor',
+    _DrawStyle.anime:      'anime',
+    _DrawStyle.cartoon:    'cartoon',
+    _DrawStyle.realistic:  'realistic',
+  }[this]!;
+
+  String get label => const {
+    _DrawStyle.watercolor: 'Watercolor',
+    _DrawStyle.anime:      'Anime',
+    _DrawStyle.cartoon:    'Cartoon',
+    _DrawStyle.realistic:  'Realistic',
+  }[this]!;
+
+  String get emoji => const {
+    _DrawStyle.watercolor: '💧',
+    _DrawStyle.anime:      '🌸',
+    _DrawStyle.cartoon:    '🖍️',
+    _DrawStyle.realistic:  '📸',
+  }[this]!;
+
+  String get thumbnailAsset => const {
+    _DrawStyle.watercolor: 'lib/assets/images/styles/style_watercolor.png',
+    _DrawStyle.anime:      'lib/assets/images/styles/style_anime.png',
+    _DrawStyle.cartoon:    'lib/assets/images/styles/style_cartoon.png',
+    _DrawStyle.realistic:  'lib/assets/images/styles/style_realistic.png',
+  }[this]!;
+
+  Color get accent => const {
+    _DrawStyle.watercolor: Color(0xFF4FC3F7),
+    _DrawStyle.anime:      Color(0xFFF48FB1),
+    _DrawStyle.cartoon:    Color(0xFFFFB74D),
+    _DrawStyle.realistic:  Color(0xFF81C784),
+  }[this]!;
+}
+
+const String _kLastStylePrefKey = 'magic_draw_last_style';
 
 extension _DrawColorX on _DrawColor {
   Color get strokeColor => const {
@@ -173,6 +215,11 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   bool _isTransforming = false;
   List<_TransformSpark> _transformSparks = [];
 
+  /// Last style the kid picked in the bottom-sheet, loaded from SharedPreferences
+  /// on first frame and persisted on every successful choice. Used to highlight
+  /// the previous selection in the chooser so the kid doesn't have to scan.
+  _DrawStyle? _lastUsedStyle;
+
   static final Random _rng = Random();
 
   // ── Character companion controller ─────────────────────────────────────────
@@ -182,7 +229,8 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
   void initState() {
     super.initState();
     WakelockPlus.enable();
-    
+    _loadLastUsedStyle();
+
     _starCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 6),
@@ -1230,6 +1278,42 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     });
   }
 
+  Future<void> _loadLastUsedStyle() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_kLastStylePrefKey);
+      if (saved == null || !mounted) return;
+      final match = _DrawStyle.values.firstWhere(
+        (s) => s.apiKey == saved,
+        orElse: () => _DrawStyle.cartoon,
+      );
+      setState(() => _lastUsedStyle = match);
+    } catch (_) {
+      // SharedPreferences failure is non-fatal — chooser just won't pre-mark.
+    }
+  }
+
+  Future<void> _persistLastUsedStyle(_DrawStyle style) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kLastStylePrefKey, style.apiKey);
+    } catch (_) {
+      // Best-effort: silent on failure.
+    }
+  }
+
+  /// Opens a small modern bottom-sheet letting the kid pick the AI render style
+  /// before the Bring-to-Life flow fires. Returns null if the sheet is dismissed.
+  Future<_DrawStyle?> _showStyleChooser() {
+    return showModalBottomSheet<_DrawStyle>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withOpacity(0.55),
+      builder: (sheetCtx) => _StyleChooserSheet(lastUsed: _lastUsedStyle),
+    );
+  }
+
   Future<void> _bringToLife() async {
     final snapshot = _buildSnapshot();
     if (snapshot.shapes.isEmpty) {
@@ -1242,6 +1326,12 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       return;
     }
 
+    final chosenStyle = await _showStyleChooser();
+    if (chosenStyle == null || !mounted) return; // kid swiped down — cancel
+
+    _lastUsedStyle = chosenStyle;
+    unawaited(_persistLastUsedStyle(chosenStyle));
+
     setState(() {
       _showPalette = false;
       _isTransforming = true;
@@ -1251,7 +1341,7 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
     // Fire AI generation early — runs in parallel with the enchant animation.
     // The Future is passed through the result screens so the image can appear
     // whenever it's ready (usually 2-3 min) without blocking the kid.
-    final imageFuture = _generateDrawingImage(snapshot);
+    final imageFuture = _generateDrawingImage(snapshot, chosenStyle);
 
     // Single controller drives all three phases: enchant → burst → dissolve
     await _enchantCtrl.forward(from: 0);
@@ -1272,7 +1362,12 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
         // No route chrome — only the Hero animates
         transitionsBuilder: (_, __, ___, child) => child,
         pageBuilder: (_, __, ___) =>
-            _MagicResultScreen(snapshot: snapshot, prompt: null, imageFuture: imageFuture),
+            _MagicResultScreen(
+              snapshot: snapshot,
+              prompt: null,
+              imageFuture: imageFuture,
+              isFreeMode: widget.config.mode == DrawMode.freeExplore,
+            ),
       ),
     );
 
@@ -1284,9 +1379,11 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
 
   /// Render the snapshot to a 512×512 PNG and upload to the story API.
   /// Returns the AI-generated image b64, or null on failure.
-  Future<String?> _generateDrawingImage(_DrawingSnapshot snapshot) async {
+  Future<String?> _generateDrawingImage(
+    _DrawingSnapshot snapshot,
+    _DrawStyle style,
+  ) async {
     final sessionId = widget.config.sessionId;
-    if (sessionId == null) return null;
     try {
       // Off-screen render: white background + strokes at 512×512
       const w = 512.0;
@@ -1306,10 +1403,17 @@ class _MagicDrawScreenState extends State<MagicDrawScreen>
       if (bytes == null) return null;
       final sketchB64 = base64Encode(bytes.buffer.asUint8List());
 
-      final result = await StoryAiService().submitDrawing(
-        sessionId: sessionId,
-        sketchB64: sketchB64,
-      );
+      final result = sessionId != null
+          ? await StoryAiService().submitDrawing(
+              sessionId: sessionId,
+              sketchB64: sketchB64,
+              style: style.apiKey,
+            )
+          : await StoryAiService().submitFreeDrawing(
+              sketchB64: sketchB64,
+              style: style.apiKey,
+            );
+
       final b64 = result?['generated_image_b64'] as String?;
       return (b64 != null && b64.isNotEmpty) ? b64 : null;
     } catch (e) {
@@ -3464,11 +3568,13 @@ class _MagicResultScreen extends StatefulWidget {
     required this.snapshot,
     required this.prompt,
     this.imageFuture,
+    this.isFreeMode = false,
   });
 
   final _DrawingSnapshot snapshot;
   final String? prompt;
   final Future<String?>? imageFuture;
+  final bool isFreeMode;
 
   @override
   State<_MagicResultScreen> createState() => _MagicResultScreenState();
@@ -3688,7 +3794,7 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
                           return FadeTransition(opacity: animation, child: child);
                         },
                         pageBuilder: (_, __, ___) =>
-                            const _DrawingCompletionScreen(),
+                            _DrawingCompletionScreen(isFreeMode: widget.isFreeMode),
                       ),
                     );
                   },
@@ -3988,7 +4094,7 @@ class _MagicResultScreenState extends State<_MagicResultScreen>
                                                       child: child,
                                                     ),
                                             pageBuilder: (_, __, ___) =>
-                                                const _DrawingCompletionScreen(),
+                                                _DrawingCompletionScreen(isFreeMode: widget.isFreeMode),
                                           ),
                                         );
                                       },
@@ -4224,7 +4330,9 @@ class _PreviewSketchPainter extends CustomPainter {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _DrawingCompletionScreen extends StatefulWidget {
-  const _DrawingCompletionScreen();
+  const _DrawingCompletionScreen({this.isFreeMode = false});
+
+  final bool isFreeMode;
 
   @override
   State<_DrawingCompletionScreen> createState() =>
@@ -4303,7 +4411,9 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              'Up next: the sports challenge is waiting for you!',
+                              widget.isFreeMode
+                                  ? 'Your masterpiece is ready!\nKeep creating anytime you want!'
+                                  : 'Up next: the sports challenge is waiting for you!',
                               style: GoogleFonts.nunito(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w600,
@@ -4315,19 +4425,26 @@ class _DrawingCompletionScreenState extends State<_DrawingCompletionScreen>
                             ),
                             SizedBox(height: size.height * 0.06),
                             _DrawingCompletionCta(
+                              isFreeMode: widget.isFreeMode,
                               onTap: () {
                                 HapticFeedback.mediumImpact();
-                                SoundService.instance.play('StartActivites.wav');
-                                final childId = context
-                                    .read<AuthService>()
-                                    .childProfile
-                                    ?.id ?? '';
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        SportIntroScreen(childId: childId),
-                                  ),
-                                );
+                                if (widget.isFreeMode) {
+                                  Navigator.of(context).popUntil(
+                                    (route) => route.isFirst,
+                                  );
+                                } else {
+                                  SoundService.instance.play('StartActivites.wav');
+                                  final childId = context
+                                      .read<AuthService>()
+                                      .childProfile
+                                      ?.id ?? '';
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          SportIntroScreen(childId: childId),
+                                    ),
+                                  );
+                                }
                               },
                             ),
                           ],
@@ -4489,7 +4606,8 @@ class _DrawingStaggeredStarsState extends State<_DrawingStaggeredStars>
 
 class _DrawingCompletionCta extends StatefulWidget {
   final VoidCallback onTap;
-  const _DrawingCompletionCta({required this.onTap});
+  final bool isFreeMode;
+  const _DrawingCompletionCta({required this.onTap, this.isFreeMode = false});
 
   @override
   State<_DrawingCompletionCta> createState() => _DrawingCompletionCtaState();
@@ -4646,11 +4764,13 @@ class _DrawingCompletionCtaState extends State<_DrawingCompletionCta>
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Text('⚽',
-                                    style: TextStyle(fontSize: 28)),
+                                Text(
+                                  widget.isFreeMode ? '🎨' : '⚽',
+                                  style: const TextStyle(fontSize: 28),
+                                ),
                                 const SizedBox(width: 12),
                                 Text(
-                                  "Let's Play!",
+                                  widget.isFreeMode ? 'Back to Home' : "Let's Play!",
                                   style: GoogleFonts.nunito(
                                     fontSize: 22,
                                     fontWeight: FontWeight.w900,
@@ -4777,4 +4897,225 @@ class _SpinningGlowBorderPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SpinningGlowBorderPainter old) =>
       old.progress != progress;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STYLE CHOOSER  (modal bottom sheet shown before _bringToLife fires)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _StyleChooserSheet extends StatelessWidget {
+  final _DrawStyle? lastUsed;
+
+  const _StyleChooserSheet({this.lastUsed});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Container(
+        margin: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(28),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [_PortalTokens.nightMid, _PortalTokens.nightBottom],
+          ),
+          border: Border.all(
+            color: _PortalTokens.portalStroke.withOpacity(0.40),
+            width: 1.2,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: _PortalTokens.cyanGlow.withOpacity(0.32),
+              blurRadius: 28,
+              spreadRadius: 1,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.28),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                Text(
+                  'Pick a style',
+                  style: GoogleFonts.nunito(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Text('✨', style: TextStyle(fontSize: 18)),
+                const Spacer(),
+                Text(
+                  'How should your sketch look?',
+                  style: GoogleFonts.inter(
+                    color: Colors.white.withOpacity(0.55),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            GridView.count(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisCount: 2,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              childAspectRatio: 1.55,
+              children: _DrawStyle.values
+                  .map((style) => _StyleCard(
+                        style: style,
+                        isLastUsed: style == lastUsed,
+                        onTap: () => Navigator.of(context).pop(style),
+                      ))
+                  .toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StyleCard extends StatelessWidget {
+  final _DrawStyle style;
+  final bool isLastUsed;
+  final VoidCallback onTap;
+
+  const _StyleCard({
+    required this.style,
+    required this.isLastUsed,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = style.accent;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        splashColor: accent.withOpacity(0.20),
+        highlightColor: accent.withOpacity(0.10),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    accent.withOpacity(isLastUsed ? 0.28 : 0.18),
+                    accent.withOpacity(isLastUsed ? 0.10 : 0.06),
+                  ],
+                ),
+                border: Border.all(
+                  color: accent.withOpacity(isLastUsed ? 0.85 : 0.55),
+                  width: isLastUsed ? 1.6 : 1.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: accent.withOpacity(isLastUsed ? 0.34 : 0.20),
+                    blurRadius: isLastUsed ? 16 : 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent.withOpacity(0.22),
+                      border: Border.all(
+                        color: accent.withOpacity(0.55),
+                        width: 1,
+                      ),
+                    ),
+                    child: Image.asset(
+                      style.thumbnailAsset,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Center(
+                        child: Text(
+                          style.emoji,
+                          style: const TextStyle(fontSize: 22),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      style.label,
+                      style: GoogleFonts.nunito(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        height: 1.1,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (isLastUsed)
+              Positioned(
+                top: -6,
+                right: -6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: accent,
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: [
+                      BoxShadow(
+                        color: accent.withOpacity(0.55),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    '★ Last',
+                    style: GoogleFonts.nunito(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

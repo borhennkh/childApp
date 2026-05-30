@@ -247,13 +247,18 @@ class _BadgeChip extends StatelessWidget {
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
         children: [
           Text(emoji, style: const TextStyle(fontSize: 18)),
           const SizedBox(width: 6),
-          Text(label,
-              style: GoogleFonts.nunito(
-                  fontSize: 14, fontWeight: FontWeight.w700,
-                  color: Colors.white)),
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.nunito(
+                    fontSize: 14, fontWeight: FontWeight.w700,
+                    color: Colors.white)),
+          ),
         ],
       ),
     );

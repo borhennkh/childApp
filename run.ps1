@@ -10,11 +10,12 @@ param(
 Write-Host ""
 Write-Host "=== Detecting LAN IP ===" -ForegroundColor DarkGray
 
-$ip = ipconfig |
-      Select-String 'IPv4' |
-      ForEach-Object { ($_ -split ':\s*')[-1].Trim() } |
-      Where-Object { $_ -notlike '127.*' -and $_ -notlike '169.*' -and $_ -notlike '172.*' -and $_ -notlike '192.168.56.*' } |
-      Select-Object -First 1
+$ip = (Get-NetIPConfiguration |
+       Where-Object {
+           $_.IPv4DefaultGateway -ne $null -and
+           $_.NetAdapter.Status -eq 'Up'
+       } |
+       Select-Object -First 1).IPv4Address.IPAddress
 
 if (-not $ip) {
     Write-Host "WARNING: Could not detect LAN IP -- falling back to 10.0.2.2 (emulator)" -ForegroundColor Yellow

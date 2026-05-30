@@ -245,14 +245,15 @@ class StoryAiService {
   Future<Map<String, dynamic>?> submitDrawing({
     required String sessionId,
     required String sketchB64,
+    String style = 'cartoon',
   }) async {
-    _log('SUBMIT DRAWING session=$sessionId');
+    _log('SUBMIT DRAWING session=$sessionId style=$style');
     try {
       final url = Uri.parse('$_baseUrl/sessions/$sessionId/drawing');
       final res = await http.post(
         url,
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'sketch_b64': sketchB64}),
+        body: jsonEncode({'sketch_b64': sketchB64, 'style': style}),
       ).timeout(const Duration(minutes: 12));
       if (res.statusCode == 200 || res.statusCode == 201) {
         return jsonDecode(res.body);
@@ -260,6 +261,30 @@ class StoryAiService {
       _log('❌ submitDrawing ${res.statusCode}: ${res.body}');
     } catch (e) {
       _log('❌ submitDrawing error: $e');
+    }
+    return null;
+  }
+
+  /// Submit a free-mode sketch (no session) → AI captions and generates an image.
+  /// Returns {generated_image_b64, image_status}.
+  Future<Map<String, dynamic>?> submitFreeDrawing({
+    required String sketchB64,
+    String style = 'cartoon',
+  }) async {
+    _log('SUBMIT FREE DRAWING style=$style');
+    try {
+      final url = Uri.parse('$_baseUrl/sessions/free-drawing');
+      final res = await http.post(
+        url,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'sketch_b64': sketchB64, 'style': style}),
+      ).timeout(const Duration(minutes: 12));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body);
+      }
+      _log('❌ submitFreeDrawing ${res.statusCode}: ${res.body}');
+    } catch (e) {
+      _log('❌ submitFreeDrawing error: $e');
     }
     return null;
   }

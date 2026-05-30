@@ -7,6 +7,8 @@ import com.DefaultCompany.project.monitoring.DjangoApi
 import com.DefaultCompany.project.monitoring.LimitEnforcer
 import com.DefaultCompany.project.monitoring.LimitsCache
 import com.DefaultCompany.project.monitoring.MonitoringPrefs
+import com.DefaultCompany.project.monitoring.ScheduleCache
+import com.DefaultCompany.project.monitoring.ScheduleEnforcer
 
 /**
  * Sends user home when a blocked package gains foreground (needs user-enabled
@@ -58,19 +60,34 @@ class BlockingAccessibilityService : AccessibilityService() {
         if (pkg.isBlank()) return
         if (AppKiller.isOurPackage(this, pkg)) return
 
-        // Decide whether to bounce. Hard block wins; otherwise consult limits.
+        // Decide whether to bounce. Priority cascade:
+        //   1. Hard block (parent toggled the app to BLOCKED).
+        //   2. Global device schedule (US-21) — outside allowed-hours window
+        //      or daily-cap exceeded; applies to every non-system app.
+        //   3. Per-app limit (Layer 2) — allowed-hours window or daily
+        //      budget configured by the parent for this specific package.
         // We compute a single "block reason" string so the upstream attempt
-        // log can later distinguish parental blocks from limit-driven blocks,
-        // and pick the best human-readable label from whichever store knows
-        // about the package (parent-blocked store vs. limits store).
+        // log can later distinguish parental blocks from schedule- or
+        // limit-driven blocks, and pick the best human-readable label.
         val (reason: String, label: String) = when {
             MonitoringPrefs.isBlocked(this, pkg) ->
                 "PARENT_BLOCKED" to MonitoringPrefs.appLabel(this, pkg)
             else -> {
-                val rule = LimitsCache.getRule(this, pkg) ?: return
-                when (val d = LimitEnforcer.evaluate(this, rule)) {
-                    is LimitEnforcer.Decision.Allow -> return
-                    is LimitEnforcer.Decision.Block -> d.code to rule.appName
+                // Schedule check first (device-wide). If allowed, fall
+                // through to the per-app limit check. If blocked, label the
+                // bounce with the package name since the schedule has no
+                // package-specific app name to use.
+                val scheduleRule = ScheduleCache.getRule(this)
+                val scheduleDecision = scheduleRule
+                    ?.let { ScheduleEnforcer.evaluate(this, it) }
+                if (scheduleDecision is ScheduleEnforcer.Decision.Block) {
+                    scheduleDecision.code to pkg
+                } else {
+                    val rule = LimitsCache.getRule(this, pkg) ?: return
+                    when (val d = LimitEnforcer.evaluate(this, rule)) {
+                        is LimitEnforcer.Decision.Allow -> return
+                        is LimitEnforcer.Decision.Block -> d.code to rule.appName
+                    }
                 }
             }
         }

@@ -147,6 +147,28 @@ object DjangoApi {
         }
     }
 
+    /** GET /commands/schedule/<device_id>. Returns the active global device
+     *  schedule (one row per device) configured by the parent (US-21), used
+     *  to drive whole-device enforcement. Returns `null` when no schedule is
+     *  set so [ScheduleCache] can clear itself. */
+    fun fetchDeviceSchedule(context: Context): JSONObject? {
+        val b = base(context) ?: return null
+        val did = deviceId(context) ?: return null
+        val url = "$b/commands/schedule/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val raw = resp.body?.string() ?: return null
+                // Backend wraps the payload as { "schedule": {...} | null }
+                JSONObject(raw).optJSONObject("schedule")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchDeviceSchedule: $e")
+            null
+        }
+    }
+
     /** GET /commands/limits/<device_id>. Returns the active per-app limits
      *  configured by the parent (Layer 2), used to drive LIMITED enforcement. */
     fun fetchLimitsArray(context: Context): JSONArray {

@@ -290,6 +290,39 @@ class _HomePageState extends State<HomePage>
             ),
           ),
 
+          // ── Magic Palette button (free draw, below Library) ──────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16 + 52 + 14,
+            left: 22,
+            child: GestureDetector(
+              onTapDown:   (_) => setState(() => _isDrawPressed = true),
+              onTapUp:     (_) => setState(() => _isDrawPressed = false),
+              onTapCancel: ()  => setState(() => _isDrawPressed = false),
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MagicDrawScreen(
+                      config: DrawConfig.freeExplore(),
+                    ),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: AnimatedScale(
+                scale: _isDrawPressed ? 0.88 : 1.0,
+                duration: _isDrawPressed
+                    ? const Duration(milliseconds: 80)
+                    : const Duration(milliseconds: 380),
+                curve: _isDrawPressed ? Curves.easeIn : Curves.elasticOut,
+                child: _buildMagicPaletteButton(),
+              ),
+            ),
+          ),
+
           // ── Start Adventure button ──────────────────────────────────────
           Positioned(
             bottom: size.height * 0.09,
@@ -407,71 +440,133 @@ class _HomePageState extends State<HomePage>
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // Free Draw button widget
+  // Magic Palette button (free draw entry)
   // ─────────────────────────────────────────────────────────────────────────
 
-  Widget _buildFreeDrawButton() {
-    return Container(
-      width: 52,
-      height: 52,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF818CF8), Color(0xFF7C3AED)],
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF6366F1).withOpacity(0.45),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
+  Widget _buildMagicPaletteButton() {
+    return AnimatedBuilder(
+      animation: _glowAnim,
+      builder: (_, __) {
+        return Container(
+          width: 56,
+          height: 56,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFFB7185), Color(0xFFF472B6), Color(0xFFFBBF24)],
+              stops: [0.0, 0.55, 1.0],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFFB7185)
+                    .withOpacity(0.45 + 0.20 * _glowAnim.value),
+                blurRadius: 14 + 8 * _glowAnim.value,
+                offset: const Offset(0, 4),
+              ),
+              BoxShadow(
+                color: Colors.black.withOpacity(0.18),
+                blurRadius: 6,
+                offset: const Offset(0, 3),
+              ),
+            ],
           ),
-          BoxShadow(
-            color: Colors.black.withOpacity(0.12),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Stack(
-          children: [
-            // Top-left highlight gleam — matches settings button
-            Positioned(
-              top: 5,
-              left: 6,
-              width: 28,
-              height: 9,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(6),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Colors.white.withOpacity(0.45),
-                      Colors.white.withOpacity(0.0),
-                    ],
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Inner radial face
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.all(2.5),
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        colors: [
+                          Color(0xFFFFC6D0),
+                          Color(0xFFFB7185),
+                          Color(0xFFBE185D),
+                        ],
+                        stops: [0.0, 0.55, 1.0],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-            Center(
-              child: Icon(
-                Icons.brush_rounded,
-                color: Colors.white.withOpacity(0.93),
-                size: 26,
-                shadows: [
-                  Shadow(
-                    color: Colors.black.withOpacity(0.22),
-                    offset: const Offset(0, 1),
-                    blurRadius: 4,
+              // Top-left gleam
+              Positioned(
+                top: 8,
+                left: 9,
+                width: 18,
+                height: 7,
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(6),
+                    gradient: LinearGradient(
+                      colors: [
+                        Colors.white.withOpacity(0.55),
+                        Colors.white.withOpacity(0.0),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
-            ),
+              // Palette icon
+              Center(
+                child: Icon(
+                  Icons.palette_rounded,
+                  size: 26,
+                  color: Colors.white.withOpacity(0.95),
+                  shadows: [
+                    Shadow(
+                      color: const Color(0xFFBE185D).withOpacity(0.55),
+                      offset: const Offset(0, 1),
+                      blurRadius: 4,
+                    ),
+                  ],
+                ),
+              ),
+              // Paint splotch dots — blue (30°), green (210°), yellow (270°)
+              _paintSplotch(
+                x: 28 + 22 * 0.866,
+                y: 28 - 22 * 0.5,
+                color: const Color(0xFF60A5FA),
+              ),
+              _paintSplotch(
+                x: 28 + 22 * -0.866,
+                y: 28 + 22 * 0.5,
+                color: const Color(0xFF34D399),
+              ),
+              _paintSplotch(
+                x: 28 + 22 * 0.0,
+                y: 28 + 22 * 1.0,
+                color: const Color(0xFFFACC15),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _paintSplotch({
+    required double x,
+    required double y,
+    required Color color,
+  }) {
+    return Positioned(
+      left: x - 4,
+      top: y - 4,
+      child: Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: color,
+          border: Border.all(color: Colors.white.withOpacity(0.85), width: 1),
+          boxShadow: [
+            BoxShadow(color: color.withOpacity(0.55), blurRadius: 4),
           ],
         ),
       ),

@@ -15,6 +15,8 @@ import com.DefaultCompany.project.monitoring.ForegroundAppDetector
 import com.DefaultCompany.project.monitoring.LimitEnforcer
 import com.DefaultCompany.project.monitoring.LimitsCache
 import com.DefaultCompany.project.monitoring.MonitoringPrefs
+import com.DefaultCompany.project.monitoring.ScheduleCache
+import com.DefaultCompany.project.monitoring.ScheduleEnforcer
 import com.DefaultCompany.project.monitoring.UsageStatsUploader
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -110,10 +112,18 @@ class MonitoringService : Service() {
         LimitsCache.replaceFromServer(ctx, limitsRemote)
         LimitEnforcer.invalidateUsageCache()
 
-        // Catch the "kid is already inside the app when the limit kicks in"
-        // case the accessibility path can't handle (no new window event ever
-        // fires). Cheap: one UsageStatsManager probe + one rule eval.
+        // Layer 3 enforcement: pull the global device schedule (US-21) and
+        // refresh its cache so the active-hours window / daily cap are
+        // re-evaluated on the next accessibility event.
+        val scheduleRemote = DjangoApi.fetchDeviceSchedule(ctx)
+        ScheduleCache.replaceFromServer(ctx, scheduleRemote)
+        ScheduleEnforcer.invalidateUsageCache()
+
+        // Catch the "kid is already inside an app when the limit / schedule
+        // kicks in" case the accessibility path can't handle (no new window
+        // event ever fires). Cheap: one UsageStatsManager probe per check.
         enforceLimitOnForeground(ctx)
+        enforceScheduleOnForeground(ctx)
 
         val deviceId = MonitoringPrefs.getDeviceId(ctx) ?: return
         val now = System.currentTimeMillis()
@@ -156,6 +166,31 @@ class MonitoringService : Service() {
         AppKiller.killPackage(ctx, fgPkg)
         DjangoApi.reportBlockedAttemptBackground(
             ctx, fgPkg, rule.appName, decision.code,
+        )
+    }
+
+    /**
+     * Watchdog for the device-wide schedule (US-21). Fires whenever the
+     * 30 s tick runs and a schedule is configured: if the kid is currently
+     * inside any non-system app while the schedule blocks the device, we
+     * bounce home and log a single BlockedAttempt against the foreground
+     * package (so the parent's history shows what the kid was using when
+     * the schedule kicked in). Scope intentionally excludes our own
+     * package so the parent-configured nudges and the setup screen never
+     * trigger a self-bounce.
+     */
+    private fun enforceScheduleOnForeground(ctx: android.content.Context) {
+        val rule = ScheduleCache.getRule(ctx) ?: return
+        val fgPkg = ForegroundAppDetector.currentForeground(ctx) ?: return
+        if (AppKiller.isOurPackage(ctx, fgPkg)) return
+
+        val decision = ScheduleEnforcer.evaluate(ctx, rule)
+        if (decision !is ScheduleEnforcer.Decision.Block) return
+
+        BlockingAccessibilityService.bounceHome()
+        AppKiller.killPackage(ctx, fgPkg)
+        DjangoApi.reportBlockedAttemptBackground(
+            ctx, fgPkg, fgPkg, decision.code,
         )
     }
 
