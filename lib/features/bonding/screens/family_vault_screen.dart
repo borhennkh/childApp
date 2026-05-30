@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import '../data/bonding_repository.dart';
 import '../models/bonding_models.dart';
 import '../widgets/age_adaptive_factory.dart';
+import '../widgets/mood_checkin_card.dart';
 import 'adventure_log_screen.dart';
 import 'kudos_inbox_screen.dart';
 import 'shop_screen.dart';
@@ -61,6 +62,10 @@ class _FamilyVaultScreenState extends State<FamilyVaultScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            // ── Daily mood check-in ──────────────────────────────────────
+            MoodCheckinCard(childId: repo.pairingId ?? ''),
+            const SizedBox(height: 8),
+
             // ── My score (Stars / Gems) ──────────────────────────────────
             Row(
               children: [
