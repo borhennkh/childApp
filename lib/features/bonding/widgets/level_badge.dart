@@ -9,6 +9,7 @@ import '../data/bonding_api.dart';
 import '../data/bonding_repository.dart';
 import '../models/bonding_models.dart';
 import '../screens/trophy_room_screen.dart';
+import 'celebration_overlay.dart';
 
 class LevelBadge extends StatefulWidget {
   const LevelBadge({super.key, this.compact = true});
@@ -39,10 +40,26 @@ class _LevelBadgeState extends State<LevelBadge> {
     }
     final info = await _api.level(pairingId);
     if (!mounted) return;
+    // Level-up detection: if the kid just jumped to a new level (not the
+    // initial empty → first load), fire the celebration overlay.
+    final wasReal = !_loading && _info.lifetimeStars > 0;
+    final leveledUp = wasReal && info.level > _info.level;
     setState(() {
       _info = info;
       _loading = false;
     });
+    if (leveledUp) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          showCelebration(
+            context,
+            emoji: info.emoji,
+            title: 'Level up!',
+            subtitle: "You're now Lv ${info.level} — ${info.title}!",
+          );
+        }
+      });
+    }
   }
 
   void _open() {

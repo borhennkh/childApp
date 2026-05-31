@@ -1,13 +1,18 @@
 // Kid Shop — spend Stars and Gems.
-//   * Stars  -> request temporary time on a blocked app (parent approves).
-//   * Gems   -> request a real-life prize the parent set (1 gem = 1000 stars).
+//
+// Modern teal-gradient hero with wallet balance overlay. Three sections:
+//   • Unlock apps with Stars (per-blocked-app card with time options)
+//   • Prizes (parent-defined real-world rewards)
+//   • My requests (status badges for in-flight redemptions)
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/services/storage_service.dart';
 import '../data/bonding_api.dart';
 import '../data/bonding_repository.dart';
+import '../widgets/bond_design.dart';
 
 class ShopScreen extends StatefulWidget {
   const ShopScreen({super.key});
@@ -29,7 +34,6 @@ class _ShopScreenState extends State<ShopScreen> {
   List<Map<String, dynamic>> _redemptions = const [];
   bool _loading = true;
 
-  // 200 Stars per hour, pro-rata.
   static const _timeOptions = [
     ('30 min', 30, 100),
     ('1 hour', 60, 200),
@@ -48,11 +52,17 @@ class _ShopScreenState extends State<ShopScreen> {
     setState(() => _loading = true);
     final pid = _pairingId;
     _deviceId = await _storage.getDeviceId();
-    final wallet = pid.isEmpty ? {'stars': 0, 'gems': 0} : await _api.wallet(pid);
-    final blocked = (_deviceId == null) ? <Map<String, dynamic>>[] : await _api.blockedApps(_deviceId!);
+    final wallet = pid.isEmpty
+        ? <String, int>{'stars': 0, 'gems': 0}
+        : await _api.wallet(pid);
+    final blocked = (_deviceId == null)
+        ? <Map<String, dynamic>>[]
+        : await _api.blockedApps(_deviceId!);
     final prizes = pid.isEmpty ? <Map<String, dynamic>>[] : await _api.prizes(pid);
     final passes = pid.isEmpty ? <Map<String, dynamic>>[] : await _api.timePasses(pid);
-    final reds = pid.isEmpty ? <Map<String, dynamic>>[] : await _api.redemptions(pid);
+    final reds = pid.isEmpty
+        ? <Map<String, dynamic>>[]
+        : await _api.redemptions(pid);
     if (!mounted) return;
     setState(() {
       _stars = wallet['stars'] ?? 0;
@@ -68,12 +78,12 @@ class _ShopScreenState extends State<ShopScreen> {
   void _toast(String msg, {bool ok = true}) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(msg),
-      backgroundColor: ok ? Colors.deepPurple : Colors.redAccent,
+      backgroundColor: ok ? BondPalette.teal : Colors.redAccent,
       behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
     ));
   }
 
-  // latest pass for a package, if any
   Map<String, dynamic>? _passFor(String pkg) {
     for (final p in _passes) {
       if (p['package_name'] == pkg) return p;
@@ -82,6 +92,7 @@ class _ShopScreenState extends State<ShopScreen> {
   }
 
   Future<void> _buyTime(Map<String, dynamic> app, int minutes, int cost) async {
+    HapticFeedback.selectionClick();
     if (_stars < cost) {
       _toast('You need $cost ⭐ for that.', ok: false);
       return;
@@ -96,12 +107,13 @@ class _ShopScreenState extends State<ShopScreen> {
     if (res.containsKey('detail')) {
       _toast(res['detail'].toString(), ok: false);
     } else {
-      _toast('Sent to your grown-up to approve! ⭐ held: $cost');
+      _toast('Sent to your grown-up! 🎯');
     }
     await _load();
   }
 
   Future<void> _redeem(Map<String, dynamic> prize, String currency) async {
+    HapticFeedback.selectionClick();
     final cost = prize['gem_cost'] as int;
     if (currency == 'GEMS' && _gems < cost) {
       _toast('You need $cost 💎 for that.', ok: false);
@@ -125,6 +137,7 @@ class _ShopScreenState extends State<ShopScreen> {
   }
 
   Future<void> _confirmReceived(String id) async {
+    HapticFeedback.mediumImpact();
     await _api.confirmReceived(id);
     _toast('Awesome — enjoy! 🎉');
     await _load();
@@ -133,98 +146,92 @@ class _ShopScreenState extends State<ShopScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Shop'),
-        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _load)],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  _walletHeader(),
-                  const SizedBox(height: 20),
-                  _sectionTitle('🔓 Unlock apps with Stars'),
-                  const SizedBox(height: 8),
-                  if (_blocked.isEmpty)
-                    const Text('No locked apps right now.')
-                  else
-                    ..._blocked.map(_blockedCard),
-                  const SizedBox(height: 24),
-                  _sectionTitle('🎁 Prizes'),
-                  const SizedBox(height: 8),
-                  if (_prizes.isEmpty)
-                    const Text('Your grown-up hasn\'t added prizes yet.')
-                  else
-                    ..._prizes.map(_prizeCard),
-                  const SizedBox(height: 24),
-                  _sectionTitle('📋 My requests'),
-                  const SizedBox(height: 8),
-                  if (_redemptions.isEmpty)
-                    const Text('No prize requests yet.')
-                  else
-                    ..._redemptions.map(_redemptionRow),
-                ],
+      backgroundColor: BondPalette.bg,
+      body: RefreshIndicator(
+        color: BondPalette.teal,
+        onRefresh: _load,
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: BondHero(
+                gradient: BondPalette.tealGradient,
+                title: 'Shop',
+                subtitle: 'Spend your Stars & Gems',
+                emoji: '🛍️',
+                trailing: _CircleIconBtn(
+                  icon: Icons.refresh_rounded,
+                  onTap: _load,
+                ),
+                height: 220,
+                bottom: _walletStrip(),
               ),
             ),
-    );
-  }
-
-  Widget _walletHeader() => Row(
-        children: [
-          Expanded(child: _balance('⭐', 'Stars', _stars, const Color(0xFFFFF3D6))),
-          const SizedBox(width: 12),
-          Expanded(child: _balance('💎', 'Gems', _gems, const Color(0xFFE3F0FF))),
-        ],
-      );
-
-  Widget _balance(String emoji, String label, int v, Color bg) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
-        child: Column(children: [
-          Text(emoji, style: const TextStyle(fontSize: 26)),
-          Text('$v', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.black87)),
-          Text(label, style: const TextStyle(fontSize: 13, color: Colors.black54)),
-        ]),
-      );
-
-  Widget _sectionTitle(String t) =>
-      Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16));
-
-  Widget _blockedCard(Map<String, dynamic> app) {
-    final name = (app['app_name'] ?? app['package_name']) as String;
-    final pass = _passFor(app['package_name'] as String);
-    final status = pass?['status'] as String?;
-    final active = pass?['is_active'] == true;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              const Icon(Icons.lock, color: Colors.redAccent),
-              const SizedBox(width: 8),
-              Expanded(child: Text(name, style: const TextStyle(fontWeight: FontWeight.bold))),
-              if (active)
-                const Chip(label: Text('Unlocked!'), backgroundColor: Color(0xFFD7F5DD))
-              else if (status == 'REQUESTED')
-                const Chip(label: Text('Waiting for OK'), backgroundColor: Color(0xFFFFF0CC))
-              else if (status == 'DENIED')
-                const Chip(label: Text('Not now'), backgroundColor: Color(0xFFF5D7D7)),
-            ]),
-            if (!active && status != 'REQUESTED') ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: _timeOptions
-                    .map((o) => OutlinedButton(
-                          onPressed: () => _buyTime(app, o.$2, o.$3),
-                          child: Text('${o.$1} · ${o.$3}⭐'),
-                        ))
-                    .toList(),
+            const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            if (_loading)
+              const SliverToBoxAdapter(child: _LoadingShop())
+            else ...[
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate([
+                    _SectionLabel('🔓 Unlock apps with Stars'),
+                    const SizedBox(height: 8),
+                    if (_blocked.isEmpty)
+                      const BondCard(
+                        child: Text(
+                          'No locked apps right now.',
+                          style: TextStyle(
+                              color: BondPalette.textSecondary, fontSize: 13),
+                        ),
+                      )
+                    else
+                      ..._blocked.map((app) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _BlockedCard(
+                              app: app,
+                              pass: _passFor(app['package_name'] as String),
+                              onBuy: _buyTime,
+                            ),
+                          )),
+                    const SizedBox(height: 22),
+                    _SectionLabel('🎁 Prizes'),
+                    const SizedBox(height: 8),
+                    if (_prizes.isEmpty)
+                      const BondCard(
+                        child: Text(
+                          "Your grown-up hasn't added prizes yet.",
+                          style: TextStyle(
+                              color: BondPalette.textSecondary, fontSize: 13),
+                        ),
+                      )
+                    else
+                      ..._prizes.map((p) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _PrizeCard(prize: p, onRedeem: _redeem),
+                          )),
+                    const SizedBox(height: 22),
+                    _SectionLabel('📋 My requests'),
+                    const SizedBox(height: 8),
+                    if (_redemptions.isEmpty)
+                      const BondCard(
+                        child: Text(
+                          'No prize requests yet.',
+                          style: TextStyle(
+                              color: BondPalette.textSecondary, fontSize: 13),
+                        ),
+                      )
+                    else
+                      ..._redemptions.map((r) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _RedemptionTile(
+                              r: r,
+                              onConfirm: _confirmReceived,
+                            ),
+                          )),
+                    const SizedBox(height: 40),
+                  ]),
+                ),
               ),
             ],
           ],
@@ -233,72 +240,421 @@ class _ShopScreenState extends State<ShopScreen> {
     );
   }
 
-  Widget _prizeCard(Map<String, dynamic> prize) {
-    final cost = prize['gem_cost'] as int;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(prize['name'] as String, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            if ((prize['description'] as String?)?.isNotEmpty == true)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(prize['description'] as String, style: const TextStyle(color: Colors.black54)),
-              ),
-            const SizedBox(height: 8),
-            Wrap(spacing: 8, children: [
-              ElevatedButton(
-                onPressed: () => _redeem(prize, 'GEMS'),
-                child: Text('$cost 💎'),
-              ),
-              OutlinedButton(
-                onPressed: () => _redeem(prize, 'STARS'),
-                child: Text('${cost * 1000} ⭐'),
-              ),
-            ]),
-          ],
-        ),
+  Widget _walletStrip() {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.22),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          _walletItem('⭐', _stars, 'Stars'),
+          Container(
+            width: 1, height: 26,
+            margin: const EdgeInsets.symmetric(horizontal: 14),
+            color: Colors.white.withOpacity(0.30),
+          ),
+          _walletItem('💎', _gems, 'Gems'),
+        ],
       ),
     );
   }
 
-  Widget _redemptionRow(Map<String, dynamic> r) {
+  Widget _walletItem(String emoji, int value, String label) {
+    return Row(
+      children: [
+        Text(emoji, style: const TextStyle(fontSize: 22)),
+        const SizedBox(width: 6),
+        Text('$value',
+            style: BondText.hero(size: 18, color: Colors.white)),
+        const SizedBox(width: 4),
+        Text(label,
+            style: BondText.body(size: 12, color: Colors.white.withOpacity(0.85))),
+      ],
+    );
+  }
+}
+
+class _CircleIconBtn extends StatelessWidget {
+  const _CircleIconBtn({required this.icon, required this.onTap});
+  final IconData icon;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white.withOpacity(0.20),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Icon(icon, color: Colors.white, size: 20),
+          ),
+        ),
+      );
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) =>
+      Text(text, style: BondText.title(size: 16));
+}
+
+// ── Blocked app card ─────────────────────────────────────────────────────────
+
+class _BlockedCard extends StatelessWidget {
+  const _BlockedCard({required this.app, required this.pass, required this.onBuy});
+  final Map<String, dynamic> app;
+  final Map<String, dynamic>? pass;
+  final Future<void> Function(Map<String, dynamic>, int, int) onBuy;
+
+  static const _opts = [
+    ('30 min', 30, 100),
+    ('1 hour', 60, 200),
+    ('2 hours', 120, 400),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final name = (app['app_name'] ?? app['package_name']) as String;
+    final status = pass?['status'] as String?;
+    final active = pass?['is_active'] == true;
+    final waiting = status == 'REQUESTED';
+    final denied = status == 'DENIED';
+
+    Color statusBg;
+    String statusLabel;
+    Color statusFg;
+    IconData? statusIcon;
+
+    if (active) {
+      statusBg = const Color(0xFFD7F5DD);
+      statusLabel = 'Unlocked!';
+      statusFg = const Color(0xFF1E7A45);
+      statusIcon = Icons.lock_open_rounded;
+    } else if (waiting) {
+      statusBg = const Color(0xFFFFF0CC);
+      statusLabel = 'Waiting…';
+      statusFg = const Color(0xFFA67400);
+      statusIcon = Icons.hourglass_top_rounded;
+    } else if (denied) {
+      statusBg = const Color(0xFFFCDADA);
+      statusLabel = 'Not now';
+      statusFg = const Color(0xFFA32B2B);
+      statusIcon = Icons.cancel_rounded;
+    } else {
+      statusBg = BondPalette.bg;
+      statusLabel = 'Locked';
+      statusFg = BondPalette.textMuted;
+      statusIcon = Icons.lock_rounded;
+    }
+
+    return BondCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Container(
+              width: 44, height: 44,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: BondPalette.starGold.withOpacity(0.15),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.lock_rounded,
+                  color: BondPalette.starGold, size: 22),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(name,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: BondText.title(size: 15)),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: statusBg,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(statusIcon, size: 13, color: statusFg),
+                const SizedBox(width: 4),
+                Text(statusLabel,
+                    style: BondText.label(size: 11, color: statusFg)),
+              ]),
+            ),
+          ]),
+          if (!active && !waiting) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _opts.map((o) {
+                final label = o.$1;
+                final mins = o.$2;
+                final cost = o.$3;
+                return GestureDetector(
+                  onTap: () => onBuy(app, mins, cost),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      gradient: BondPalette.amberGradient,
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: [
+                        BoxShadow(
+                          color: BondPalette.amber.withOpacity(0.30),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text(label,
+                          style: BondText.label(
+                              size: 12, color: Colors.white)),
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 1, height: 12,
+                        color: Colors.white.withOpacity(0.5),
+                      ),
+                      const SizedBox(width: 6),
+                      Text('$cost⭐',
+                          style: BondText.label(
+                              size: 12, color: Colors.white)),
+                    ]),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ── Prize card ───────────────────────────────────────────────────────────────
+
+class _PrizeCard extends StatelessWidget {
+  const _PrizeCard({required this.prize, required this.onRedeem});
+  final Map<String, dynamic> prize;
+  final Future<void> Function(Map<String, dynamic>, String) onRedeem;
+
+  @override
+  Widget build(BuildContext context) {
+    final cost = prize['gem_cost'] as int;
+    final desc = prize['description'] as String? ?? '';
+    return BondCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Container(
+              width: 44, height: 44,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                gradient: BondPalette.pinkGradient,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.card_giftcard_rounded,
+                  color: Colors.white, size: 24),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(prize['name'] as String,
+                      style: BondText.title(size: 15)),
+                  if (desc.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(desc, style: BondText.body(size: 12)),
+                  ],
+                ],
+              ),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: GestureDetector(
+                onTap: () => onRedeem(prize, 'GEMS'),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF3B82F6), Color(0xFF2563EB)],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: BondPalette.gemBlue.withOpacity(0.30),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Text('$cost  💎',
+                      style: BondText.title(size: 15, color: Colors.white)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: GestureDetector(
+                onTap: () => onRedeem(prize, 'STARS'),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                        color: BondPalette.starGold.withOpacity(0.55),
+                        width: 1.5),
+                  ),
+                  child: Text('${cost * 1000}  ⭐',
+                      style: BondText.title(
+                          size: 14, color: BondPalette.textPrimary)),
+                ),
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Redemption row ───────────────────────────────────────────────────────────
+
+class _RedemptionTile extends StatelessWidget {
+  const _RedemptionTile({required this.r, required this.onConfirm});
+  final Map<String, dynamic> r;
+  final Future<void> Function(String) onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
     final status = r['status'] as String;
     final paid = r['paid_currency'] == 'STARS'
         ? '${r['stars_spent']} ⭐'
         : '${r['gems_spent']} 💎';
+
+    Color bg;
+    Color fg;
     String label;
-    Color color;
+    IconData icon;
     switch (status) {
       case 'REQUESTED':
+        bg = const Color(0xFFFFF0CC);
+        fg = const Color(0xFFA67400);
         label = 'Waiting for grown-up';
-        color = const Color(0xFFFFF0CC);
+        icon = Icons.hourglass_top_rounded;
         break;
       case 'APPROVED':
-        label = 'Approved — tap when you get it';
-        color = const Color(0xFFD7F5DD);
+        bg = const Color(0xFFD7F5DD);
+        fg = const Color(0xFF1E7A45);
+        label = 'Approved — tap when you get it!';
+        icon = Icons.check_circle_outline_rounded;
         break;
       case 'RECEIVED':
+        bg = const Color(0xFFE3F0FF);
+        fg = const Color(0xFF2B5BB8);
         label = 'Received 🎉';
-        color = const Color(0xFFE3F0FF);
+        icon = Icons.celebration_rounded;
         break;
       default:
+        bg = const Color(0xFFFCDADA);
+        fg = const Color(0xFFA32B2B);
         label = 'Not approved (refunded)';
-        color = const Color(0xFFF5D7D7);
+        icon = Icons.cancel_rounded;
     }
-    return Card(
-      color: color,
-      child: ListTile(
-        title: Text('${r['prize_name']}  ·  $paid'),
-        subtitle: Text(label),
-        trailing: status == 'APPROVED'
-            ? ElevatedButton(
-                onPressed: () => _confirmReceived(r['id'] as String),
-                child: const Text('I got it!'),
-              )
-            : null,
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg.withOpacity(0.55),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: fg.withOpacity(0.30)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36, height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bg,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: fg, size: 18),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${r['prize_name']}  ·  $paid',
+                    style: BondText.title(size: 13)),
+                const SizedBox(height: 2),
+                Text(label,
+                    style: BondText.body(size: 11, color: fg)),
+              ],
+            ),
+          ),
+          if (status == 'APPROVED')
+            ElevatedButton(
+              onPressed: () => onConfirm(r['id'] as String),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: BondPalette.teal,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 8),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+              ),
+              child: Text('I got it!',
+                  style: BondText.label(size: 11, color: Colors.white)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Loading skeleton ────────────────────────────────────────────────────────
+
+class _LoadingShop extends StatelessWidget {
+  const _LoadingShop();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        children: List.generate(3, (_) => const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: BondCard(
+            child: Row(children: [
+              BondSkeleton(width: 44, height: 44, radius: 14),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    BondSkeleton(width: 120, height: 14),
+                    SizedBox(height: 8),
+                    BondSkeleton(width: 200, height: 11),
+                  ],
+                ),
+              ),
+            ]),
+          ),
+        )),
       ),
     );
   }
