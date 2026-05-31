@@ -238,18 +238,102 @@ class BondingApi {
     required String activityType,
     required Map<String, dynamic> signals,
     int rewardStars = 0,
+    String? idempotencyKey,
   }) async {
-    final r = await _dio.post('v2/gamification/engagement/score', data: {
+    final body = <String, dynamic>{
       'pairing_id': pairingId,
       'child_id': childId,
       'activity_type': activityType,
       'signals': signals,
       'reward_stars': rewardStars,
-    });
+    };
+    if (idempotencyKey != null) body['idempotency_key'] = idempotencyKey;
+    final r = await _dio.post('v2/gamification/engagement/score', data: body);
     if (r.statusCode == 200 && r.data is Map) {
       return Map<String, dynamic>.from(r.data as Map);
     }
     return const {};
+  }
+
+  // ── Child level (Tier 2 / Phase F) ─────────────────────────────────────
+  Future<ChildLevelInfo> level(String pairingId) async {
+    final r = await _dio.get('v2/gamification/level/$pairingId');
+    if (r.statusCode == 200 && r.data is Map) {
+      return ChildLevelInfo.fromJson(Map<String, dynamic>.from(r.data as Map));
+    }
+    return ChildLevelInfo.empty();
+  }
+
+  // ── Pity counter (Tier 2 / Phase E) ────────────────────────────────────
+  /// Returns: { 'STORY': 7, 'DRAWING': 5, 'FITNESS': 7 } — repeats until next gem.
+  Future<Map<String, int>> pityProgress(String childId) async {
+    final r = await _dio.get('v2/gamification/activity/pity/$childId');
+    if (r.statusCode == 200 && r.data is Map) {
+      return Map<String, dynamic>.from(r.data as Map).map(
+        (k, v) => MapEntry(k, (v ?? 0) as int),
+      );
+    }
+    return const {};
+  }
+
+  // ── Achievement badges (Tier 2 / Phase G) ──────────────────────────────
+  Future<List<AchievementBadge>> achievements(String pairingId) async {
+    final r = await _dio.get('v2/gamification/achievements/$pairingId');
+    if (r.statusCode == 200 && r.data is Map) {
+      final list = (r.data as Map)['achievements'] as List? ?? const [];
+      return list
+          .map((e) => AchievementBadge.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    }
+    return const <AchievementBadge>[];
+  }
+
+  // ── Daily quests (Tier 2 / Phase I) ────────────────────────────────────
+  Future<List<DailyQuest>> todaysQuests(String pairingId) async {
+    final r = await _dio.get('v2/gamification/quests/today/$pairingId');
+    if (r.statusCode == 200 && r.data is Map) {
+      final list = (r.data as Map)['quests'] as List? ?? const [];
+      return list
+          .map((e) => DailyQuest.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    }
+    return const <DailyQuest>[];
+  }
+
+  // ── Custom tasks (Tier 3 / Phase M) — kid side ─────────────────────────
+  Future<List<CustomTaskItem>> customTasks(String pairingId) async {
+    final r = await _dio.get('v2/gamification/custom-tasks/$pairingId');
+    if (r.statusCode == 200 && r.data is Map) {
+      final list = (r.data as Map)['tasks'] as List? ?? const [];
+      return list
+          .map((e) => CustomTaskItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    }
+    return const <CustomTaskItem>[];
+  }
+
+  Future<Map<String, dynamic>> claimCustomTask(String taskId) async {
+    final r = await _dio.post('v2/gamification/custom-tasks/$taskId/claim');
+    if ((r.statusCode == 200 || r.statusCode == 201) && r.data is Map) {
+      return Map<String, dynamic>.from(r.data as Map);
+    }
+    return {'detail': (r.data is Map) ? (r.data as Map)['detail'] : 'error'};
+  }
+
+  // ── Push token registration (Tier 3 / Phase O) ─────────────────────────
+  Future<bool> registerPushToken({
+    required String ownerId,
+    required String ownerRole, // 'CHILD' | 'PARENT'
+    required String token,
+    String platform = 'ANDROID',
+  }) async {
+    final r = await _dio.post('v2/gamification/push/devices', data: {
+      'owner_id': ownerId,
+      'owner_role': ownerRole,
+      'token': token,
+      'platform': platform,
+    });
+    return r.statusCode == 200 || r.statusCode == 201;
   }
 }
 

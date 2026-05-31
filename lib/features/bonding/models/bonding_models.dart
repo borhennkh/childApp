@@ -161,6 +161,164 @@ class SurpriseGift {
       );
 }
 
+// ─── Tier 2 / Tier 3 additions — derived from the new gamification endpoints.
+// Field naming mirrors the Django views' JSON so the parser is mechanical.
+
+class LevelUnlock {
+  final int level;
+  final String title;
+  final String emoji;
+  const LevelUnlock({required this.level, required this.title, required this.emoji});
+
+  factory LevelUnlock.fromJson(Map<String, dynamic> j) => LevelUnlock(
+        level: (j['level'] ?? 0) as int,
+        title: (j['title'] ?? '') as String,
+        emoji: (j['emoji'] ?? '⭐') as String,
+      );
+}
+
+class ChildLevelInfo {
+  final int level;
+  final String title;
+  final String emoji;
+  final int lifetimeStars;
+  final int starsIntoLevel;
+  final int starsToNextLevel;
+  final List<LevelUnlock> unlocks;
+
+  const ChildLevelInfo({
+    required this.level,
+    required this.title,
+    required this.emoji,
+    required this.lifetimeStars,
+    required this.starsIntoLevel,
+    required this.starsToNextLevel,
+    required this.unlocks,
+  });
+
+  factory ChildLevelInfo.empty() => const ChildLevelInfo(
+        level: 0, title: 'Sprout', emoji: '🌱',
+        lifetimeStars: 0, starsIntoLevel: 0, starsToNextLevel: 10,
+        unlocks: <LevelUnlock>[],
+      );
+
+  factory ChildLevelInfo.fromJson(Map<String, dynamic> j) => ChildLevelInfo(
+        level: (j['level'] ?? 0) as int,
+        title: (j['title'] ?? 'Sprout') as String,
+        emoji: (j['emoji'] ?? '🌱') as String,
+        lifetimeStars: (j['lifetime_stars'] ?? 0) as int,
+        starsIntoLevel: (j['stars_into_level'] ?? 0) as int,
+        starsToNextLevel: (j['stars_to_next_level'] ?? 0) as int,
+        unlocks: ((j['unlocks'] as List?) ?? const [])
+            .map((e) => LevelUnlock.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+      );
+}
+
+class AchievementBadge {
+  final String key;
+  final String title;
+  final String emoji;
+  final String description;
+  final bool unlocked;
+  final DateTime? unlockedAt;
+
+  const AchievementBadge({
+    required this.key,
+    required this.title,
+    required this.emoji,
+    required this.description,
+    required this.unlocked,
+    this.unlockedAt,
+  });
+
+  factory AchievementBadge.fromJson(Map<String, dynamic> j) => AchievementBadge(
+        key: (j['key'] ?? '') as String,
+        title: (j['title'] ?? '') as String,
+        emoji: (j['emoji'] ?? '🏅') as String,
+        description: (j['description'] ?? '') as String,
+        unlocked: j['unlocked'] == true,
+        unlockedAt: j['unlocked_at'] != null
+            ? DateTime.tryParse(j['unlocked_at'] as String)
+            : null,
+      );
+}
+
+class DailyQuest {
+  final String key;
+  final String title;
+  final String emoji;
+  final String description;
+  final int progress;
+  final int target;
+  final bool completed;
+  final int rewardStars;
+  final int rewardGems;
+
+  const DailyQuest({
+    required this.key,
+    required this.title,
+    required this.emoji,
+    required this.description,
+    required this.progress,
+    required this.target,
+    required this.completed,
+    required this.rewardStars,
+    required this.rewardGems,
+  });
+
+  factory DailyQuest.fromJson(Map<String, dynamic> j) => DailyQuest(
+        key: (j['key'] ?? '') as String,
+        title: (j['title'] ?? '') as String,
+        emoji: (j['emoji'] ?? '⭐') as String,
+        description: (j['description'] ?? '') as String,
+        progress: (j['progress'] ?? 0) as int,
+        target: (j['target'] ?? 1) as int,
+        completed: j['completed'] == true,
+        rewardStars: (j['reward_stars'] ?? 0) as int,
+        rewardGems: (j['reward_gems'] ?? 0) as int,
+      );
+
+  double get progressFraction =>
+      target == 0 ? 0 : (progress / target).clamp(0.0, 1.0).toDouble();
+}
+
+class CustomTaskItem {
+  final String id;
+  final String name;
+  final String description;
+  final String emoji;
+  final int rewardStars;
+  final int rewardGems;
+  final String frequency; // DAILY | WEEKLY | ONE_TIME
+  final bool active;
+  final bool canClaimNow;
+
+  const CustomTaskItem({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.emoji,
+    required this.rewardStars,
+    required this.rewardGems,
+    required this.frequency,
+    required this.active,
+    required this.canClaimNow,
+  });
+
+  factory CustomTaskItem.fromJson(Map<String, dynamic> j) => CustomTaskItem(
+        id: (j['id'] ?? '') as String,
+        name: (j['name'] ?? '') as String,
+        description: (j['description'] ?? '') as String,
+        emoji: (j['emoji'] ?? '✅') as String,
+        rewardStars: (j['reward_stars'] ?? 0) as int,
+        rewardGems: (j['reward_gems'] ?? 0) as int,
+        frequency: (j['frequency'] ?? 'DAILY') as String,
+        active: j['active'] == true,
+        canClaimNow: j['can_claim_now'] == true,
+      );
+}
+
 class CoAdventure {
   final String id;
   final String title;

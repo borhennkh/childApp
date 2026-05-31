@@ -15,6 +15,7 @@ import com.DefaultCompany.project.monitoring.ForegroundAppDetector
 import com.DefaultCompany.project.monitoring.LimitEnforcer
 import com.DefaultCompany.project.monitoring.LimitsCache
 import com.DefaultCompany.project.monitoring.MonitoringPrefs
+import com.DefaultCompany.project.monitoring.TimePassCache
 import com.DefaultCompany.project.monitoring.UsageStatsUploader
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -109,6 +110,14 @@ class MonitoringService : Service() {
         val limitsRemote = DjangoApi.fetchLimitsArray(ctx)
         LimitsCache.replaceFromServer(ctx, limitsRemote)
         LimitEnforcer.invalidateUsageCache()
+
+        // Shop enforcement: pull active Stars-for-app-time passes so a kid
+        // who's paid to unlock a limited app isn't bounced. Same 30s cadence
+        // as the limits refresh — pass expiry is checked against the local
+        // clock on every lookup, so a recently-expired pass takes effect
+        // mid-tick without a server round-trip.
+        val timePassesRemote = DjangoApi.fetchActiveTimePasses(ctx)
+        TimePassCache.replaceFromServer(ctx, timePassesRemote)
 
         // Catch the "kid is already inside the app when the limit kicks in"
         // case the accessibility path can't handle (no new window event ever

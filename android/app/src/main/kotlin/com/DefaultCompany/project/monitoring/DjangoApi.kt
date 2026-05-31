@@ -166,6 +166,26 @@ object DjangoApi {
         }
     }
 
+    /** GET /v2/gamification/timepass/active/<device_id>. Returns the kid's
+     *  active Stars-for-app-time purchases (parent-approved, not yet expired)
+     *  so [LimitEnforcer] and [ScheduleEnforcer] can let them through. */
+    fun fetchActiveTimePasses(context: Context): JSONArray {
+        val b = base(context) ?: return JSONArray()
+        val did = deviceId(context) ?: return JSONArray()
+        val url = "$b/v2/gamification/timepass/active/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return JSONArray()
+                val raw = resp.body?.string() ?: return JSONArray()
+                JSONObject(raw).optJSONArray("passes") ?: JSONArray()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchActiveTimePasses: $e")
+            JSONArray()
+        }
+    }
+
     /** Variant of postBlockedAttempt that lets the caller pass a richer reason
      *  code (e.g. DAILY_BUDGET_REACHED, OUTSIDE_ALLOWED_HOURS) so the parent
      *  side can later distinguish parental blocks from limit-driven blocks. */

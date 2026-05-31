@@ -43,6 +43,14 @@ object LimitEnforcer {
     ): Decision {
         if (!rule.isMeaningful()) return Decision.Allow
 
+        // 0) Time-pass bypass — if the kid has spent Stars on this package
+        //    and the parent has approved, suppress limit enforcement until
+        //    the pass expires. Checked against the local clock with an O(1)
+        //    SharedPreferences lookup; no network call.
+        if (TimePassCache.hasActivePass(ctx, rule.packageName, nowMs)) {
+            return Decision.Allow
+        }
+
         // 1) Hour window check.
         val start = rule.allowedStartHour
         val end = rule.allowedEndHour
