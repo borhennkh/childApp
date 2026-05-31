@@ -1,9 +1,9 @@
 // /vault — child-facing Family Bond hub.
 //
-// Surfaces everything the BondingRepository loads for the child: the vault
-// progress tracker, pending surprise gifts (tap to reveal), received kudos,
-// active co-adventures, and family streaks. Age-adaptive via
-// AgeAdaptiveWidgetFactory.
+// Pink-gradient hero with the active vault progress as the headline.
+// Sections: stars/gems pill row · Shop CTA · vault tracker · surprise gifts
+// (animated cards) · kudos inbox preview · active adventures · streaks.
+// Age-adaptive via AgeAdaptiveWidgetFactory for the vault visual itself.
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -11,7 +11,9 @@ import 'package:provider/provider.dart';
 import '../data/bonding_repository.dart';
 import '../models/bonding_models.dart';
 import '../widgets/age_adaptive_factory.dart';
+import '../widgets/bond_design.dart';
 import '../widgets/mood_checkin_card.dart';
+import '../widgets/streak_warning_banner.dart';
 import 'adventure_log_screen.dart';
 import 'kudos_inbox_screen.dart';
 import 'shop_screen.dart';
@@ -28,9 +30,6 @@ class _FamilyVaultScreenState extends State<FamilyVaultScreen> {
   @override
   void initState() {
     super.initState();
-    // Pull the latest pairing data whenever the child opens this screen, so a
-    // vault/kudos/gift the parent created after app launch shows up without
-    // needing a manual pull-to-refresh.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) context.read<BondingRepository>().refreshAll();
     });
@@ -46,241 +45,614 @@ class _FamilyVaultScreenState extends State<FamilyVaultScreen> {
     final adventures = repo.activeAdventures;
     final streaks = repo.streaks;
 
+    final vaultPct = vault == null || vault.targetBondTokens == 0
+        ? 0.0
+        : (vault.currentBondTokens / vault.targetBondTokens).clamp(0.0, 1.0);
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Family Bond'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: repo.refreshAll,
-          ),
-        ],
-      ),
+      backgroundColor: BondPalette.bg,
       body: RefreshIndicator(
+        color: BondPalette.pink,
         onRefresh: repo.refreshAll,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            // ── Daily mood check-in ──────────────────────────────────────
-            MoodCheckinCard(childId: repo.pairingId ?? ''),
-            const SizedBox(height: 8),
-
-            // ── My score (Stars / Gems) ──────────────────────────────────
-            Row(
-              children: [
-                Expanded(child: _scoreCard('⭐', 'Stars', repo.stars, const Color(0xFFFFF3D6))),
-                const SizedBox(width: 12),
-                Expanded(child: _scoreCard('💎', 'Gems', repo.gems, const Color(0xFFE3F0FF))),
-              ],
-            ),
-            const SizedBox(height: 12),
-            // ── Shop entry ───────────────────────────────────────────────
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.deepPurple,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: BondHero(
+                gradient: BondPalette.pinkGradient,
+                title: 'Family Bond',
+                subtitle: vault == null
+                    ? 'Your bond meter starts here'
+                    : '${vault.currentBondTokens} of ${vault.targetBondTokens} BondTokens',
+                emoji: '💖',
+                trailing: _CircleIconBtn(
+                  icon: Icons.refresh_rounded,
+                  onTap: repo.refreshAll,
                 ),
-                icon: const Icon(Icons.storefront),
-                label: const Text('Open Shop — spend your Stars & Gems'),
-                onPressed: () => Navigator.of(context)
-                    .push(MaterialPageRoute<void>(builder: (_) => const ShopScreen()))
-                    .then((_) => context.read<BondingRepository>().refreshAll()),
+                height: 230,
+                bottom: vault == null
+                    ? null
+                    : _VaultHeroBar(progress: vaultPct, reward: vault.realWorldReward),
               ),
             ),
-            const SizedBox(height: 16),
-
-            // ── Vault tracker ────────────────────────────────────────────
-            if (vault == null)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 40),
-                child: Center(child: Text('No active vault yet.')),
-              )
-            else
-              factory.buildVaultTracker(
-                current: vault.currentBondTokens,
-                target: vault.targetBondTokens,
-                description: vault.description,
-                reward: vault.realWorldReward,
-              ),
-
-            // ── Surprise gifts (pending) ─────────────────────────────────
-            if (gifts.isNotEmpty) ...[
-              const SizedBox(height: 20),
-              _sectionTitle('🎁 Surprises for you'),
-              const SizedBox(height: 6),
-              ...gifts.map((g) => Card(
-                    color: const Color(0xFFFFF3D6),
-                    child: ListTile(
-                      leading: const Icon(Icons.card_giftcard, color: Colors.deepOrange, size: 32),
-                      title: Text('A surprise — ${g.stars} ⭐'),
-                      subtitle: const Text('Tap to open it!'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => SurpriseGiftRevealScreen(gift: g),
-                        ),
+            const SliverToBoxAdapter(child: SizedBox(height: 20)),
+            // Loss-aversion banner — shows when any streak is in the
+            // 36-47h "about to break" window.
+            SliverToBoxAdapter(
+              child: StreakWarningBanner(pairingId: repo.pairingId ?? ''),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList(
+                delegate: SliverChildListDelegate([
+                  // Mood checkin
+                  MoodCheckinCard(childId: repo.pairingId ?? ''),
+                  const SizedBox(height: 14),
+                  // Stars + Gems pill row
+                  Row(children: [
+                    Expanded(child: _CurrencyCard(
+                      emoji: '⭐', label: 'Stars', value: repo.stars,
+                      color: BondPalette.starGold,
+                    )),
+                    const SizedBox(width: 12),
+                    Expanded(child: _CurrencyCard(
+                      emoji: '💎', label: 'Gems', value: repo.gems,
+                      color: BondPalette.gemBlue,
+                    )),
+                  ]),
+                  const SizedBox(height: 14),
+                  // Shop CTA
+                  _ShopCta(onTap: () {
+                    Navigator.of(context)
+                        .push(MaterialPageRoute<void>(
+                          builder: (_) => const ShopScreen(),
+                        ))
+                        .then((_) => context.read<BondingRepository>().refreshAll());
+                  }),
+                  const SizedBox(height: 18),
+                  // Vault tracker (age-adaptive widget kept)
+                  if (vault != null)
+                    BondCard(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _SectionLabel('🏆 Family Vault'),
+                          const SizedBox(height: 10),
+                          factory.buildVaultTracker(
+                            current: vault.currentBondTokens,
+                            target: vault.targetBondTokens,
+                            description: vault.description,
+                            reward: vault.realWorldReward,
+                          ),
+                        ],
                       ),
                     ),
-                  )),
-            ],
-
-            // ── Kudos ────────────────────────────────────────────────────
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _sectionTitle('💜 Kindness Inbox'),
-                TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(builder: (_) => const KudosInboxScreen()),
+                  // Surprise gifts
+                  if (gifts.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    _SectionLabel('🎁 Surprises for you'),
+                    const SizedBox(height: 8),
+                    ...gifts.map((g) => Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _SurpriseTile(
+                            gift: g,
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => SurpriseGiftRevealScreen(gift: g),
+                              ),
+                            ),
+                          ),
+                        )),
+                  ],
+                  // Kudos
+                  const SizedBox(height: 18),
+                  _SectionHeader(
+                    label: '💜 Kindness Inbox',
+                    actionLabel: repo.kudosUnread > 0
+                        ? 'See all (${repo.kudosUnread} new)'
+                        : 'See all',
+                    onAction: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(builder: (_) => const KudosInboxScreen()),
+                    ),
                   ),
-                  child: Text(repo.kudosUnread > 0 ? 'See all (${repo.kudosUnread} new)' : 'See all'),
-                ),
-              ],
-            ),
-            if (kudos.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text('Nothing yet — your grown-up will send something soon!'),
-              )
-            else
-              ...kudos.take(3).map((k) => ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: _kudosIcon(k),
-                    title: Text(k.message ?? _kudosTitle(k)),
-                    trailing: k.seenAt == null
-                        ? const Icon(Icons.fiber_manual_record, color: Colors.deepPurple, size: 12)
-                        : null,
-                    onTap: () {
-                      if (k.seenAt == null) repo.markKudosSeen(k.id);
-                    },
-                  )),
-
-            // ── Active adventures ────────────────────────────────────────
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _sectionTitle('🧭 Adventures'),
-                if (repo.pairingId != null)
-                  TextButton(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => AdventureLogScreen(pairingId: repo.pairingId!),
+                  const SizedBox(height: 8),
+                  if (kudos.isEmpty)
+                    BondCard(
+                      child: Text(
+                        'Nothing yet — your grown-up will send something soon!',
+                        style: BondText.body(),
+                      ),
+                    )
+                  else
+                    BondCard(
+                      padding: EdgeInsets.zero,
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < kudos.take(3).length; i++) ...[
+                            _KudosTile(
+                              k: kudos[i],
+                              onTap: () {
+                                if (kudos[i].seenAt == null) {
+                                  repo.markKudosSeen(kudos[i].id);
+                                }
+                              },
+                            ),
+                            if (i < kudos.take(3).length - 1)
+                              const Divider(height: 1, color: BondPalette.divider, indent: 16, endIndent: 16),
+                          ],
+                        ],
                       ),
                     ),
-                    child: const Text('Log'),
-                  ),
-              ],
-            ),
-            if (adventures.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text('No adventures right now.'),
-              )
-            else
-              ...adventures.map((a) => Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.flag, color: Colors.blueAccent),
-                      title: Text(a.title),
-                      subtitle: Text(a.description.isEmpty ? '${a.rewardStars} ⭐ reward' : a.description),
-                      trailing: a.status == 'PENDING'
-                          ? ElevatedButton(
-                              onPressed: () => repo.markAdventureChildDone(a.id),
-                              child: const Text('Done!'),
+                  // Adventures
+                  const SizedBox(height: 18),
+                  _SectionHeader(
+                    label: '🧭 Adventures',
+                    actionLabel: repo.pairingId != null ? 'Log' : null,
+                    onAction: repo.pairingId != null
+                        ? () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => AdventureLogScreen(pairingId: repo.pairingId!),
+                              ),
                             )
-                          : Text(a.status, style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                        : null,
+                  ),
+                  const SizedBox(height: 8),
+                  if (adventures.isEmpty)
+                    BondCard(child: Text('No adventures right now.', style: BondText.body()))
+                  else
+                    Column(
+                      children: adventures
+                          .map((a) => Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: _AdventureTile(
+                                  a: a,
+                                  onDone: () => repo.markAdventureChildDone(a.id),
+                                ),
+                              ))
+                          .toList(),
                     ),
-                  )),
-
-            // ── Streaks ──────────────────────────────────────────────────
-            if (streaks.isNotEmpty) ...[
-              const SizedBox(height: 20),
-              _sectionTitle('🔥 Streaks'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: streaks.map(_streakPill).toList(),
+                  // Streaks
+                  if (streaks.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    _SectionLabel('🔥 Streaks'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: streaks.map(_streakPill).toList(),
+                    ),
+                  ],
+                  const SizedBox(height: 40),
+                ]),
               ),
-            ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _sectionTitle(String t) =>
-      Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16));
-
-  Widget _scoreCard(String emoji, String label, int value, Color bg) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          children: [
-            Text(emoji, style: const TextStyle(fontSize: 28)),
-            const SizedBox(height: 4),
-            Text('$value',
-                style: const TextStyle(
-                    fontSize: 28, fontWeight: FontWeight.bold, color: Colors.black87)),
-            Text(label, style: const TextStyle(fontSize: 13, color: Colors.black54)),
-          ],
-        ),
-      );
-
-  Widget _streakPill(FamilyStreak s) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF3EEFF),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0xFFD8C9FF)),
-        ),
-        child: Text(
+  Widget _streakPill(FamilyStreak s) {
+    final tier = _streakTier(s.currentCount);
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+      decoration: BoxDecoration(
+        color: tier.color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: tier.color.withOpacity(0.45)),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Text(tier.emoji, style: const TextStyle(fontSize: 14)),
+        const SizedBox(width: 6),
+        Text(
           '${_streakLabel(s.streakType)} ×${s.currentCount}',
-          style: const TextStyle(
-              fontSize: 13, fontWeight: FontWeight.w600, color: Colors.deepPurple),
+          style: BondText.label(size: 12, color: tier.color),
         ),
-      );
-
-  Widget _kudosIcon(Kudos k) {
-    switch (k.type) {
-      case 'STICKER':
-        return const Icon(Icons.emoji_emotions, color: Colors.amber, size: 30);
-      case 'VOICE_NOTE':
-        return const Icon(Icons.mic, color: Colors.deepPurple, size: 30);
-      default:
-        return const Icon(Icons.celebration, color: Colors.pink, size: 30);
-    }
+      ]),
+    );
   }
 
-  String _kudosTitle(Kudos k) {
-    switch (k.type) {
-      case 'STICKER':
-        return 'A sticker from your grown-up';
-      case 'VOICE_NOTE':
-        return 'Voice note from your grown-up';
-      default:
-        return 'Kindness';
-    }
+  _StreakTier _streakTier(int count) {
+    if (count >= 30) return _StreakTier('💎', BondPalette.purpleDark);
+    if (count >= 14) return _StreakTier('🥇', const Color(0xFFCFA02C));
+    if (count >= 7)  return _StreakTier('🥈', const Color(0xFF8E96A6));
+    if (count >= 3)  return _StreakTier('🥉', const Color(0xFFB47340));
+    return _StreakTier('✨', BondPalette.amber);
   }
 
   String _streakLabel(String type) {
     switch (type) {
-      case 'SYNC_DAY':
-        return 'Sync';
-      case 'KINDNESS_ACT':
-        return 'Kindness';
-      case 'CO_ADVENTURE_WIN':
-        return 'Quest';
-      default:
-        return type;
+      case 'SYNC_DAY':       return 'Sync';
+      case 'KINDNESS_ACT':   return 'Kindness';
+      case 'CO_ADVENTURE_WIN': return 'Quest';
+      default:               return type;
     }
+  }
+}
+
+class _StreakTier {
+  const _StreakTier(this.emoji, this.color);
+  final String emoji;
+  final Color color;
+}
+
+// ── Hero vault progress bar ──────────────────────────────────────────────────
+
+class _VaultHeroBar extends StatelessWidget {
+  const _VaultHeroBar({required this.progress, required this.reward});
+  final double progress;
+  final String reward;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (reward.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(children: [
+              const Text('🎯', style: TextStyle(fontSize: 14)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(reward,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: BondText.body(size: 12,
+                        color: Colors.white.withOpacity(0.95))),
+              ),
+            ]),
+          ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: progress),
+            duration: const Duration(milliseconds: 900),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, __) => LinearProgressIndicator(
+              value: v,
+              minHeight: 10,
+              backgroundColor: Colors.white.withOpacity(0.22),
+              valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CircleIconBtn extends StatelessWidget {
+  const _CircleIconBtn({required this.icon, required this.onTap});
+  final IconData icon;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white.withOpacity(0.20),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Icon(icon, color: Colors.white, size: 20),
+          ),
+        ),
+      );
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.label);
+  final String label;
+  @override
+  Widget build(BuildContext context) =>
+      Text(label, style: BondText.title(size: 16));
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.label, this.actionLabel, this.onAction});
+  final String label;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          _SectionLabel(label),
+          if (actionLabel != null && onAction != null)
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(foregroundColor: BondPalette.pink),
+              child: Text(actionLabel!,
+                  style: BondText.label(size: 12, color: BondPalette.pink)),
+            ),
+        ],
+      );
+}
+
+class _CurrencyCard extends StatelessWidget {
+  const _CurrencyCard({
+    required this.emoji,
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+  final String emoji;
+  final String label;
+  final int value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [color.withOpacity(0.22), color.withOpacity(0.10)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.35)),
+      ),
+      child: Column(
+        children: [
+          Text(emoji, style: const TextStyle(fontSize: 30)),
+          const SizedBox(height: 4),
+          Text('$value',
+              style: BondText.hero(
+                  size: 24, color: BondPalette.textPrimary)),
+          Text(label,
+              style: BondText.label(
+                  size: 11, color: BondPalette.textSecondary)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShopCta extends StatelessWidget {
+  const _ShopCta({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: BondPalette.tealGradient,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: BondPalette.teal.withOpacity(0.30),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44, height: 44,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.25),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.storefront_rounded, color: Colors.white, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Open Shop', style: BondText.hero(size: 18)),
+                    const SizedBox(height: 2),
+                    Text('Spend your stars & gems!',
+                        style: BondText.body(
+                            size: 12, color: Colors.white.withOpacity(0.85))),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: Colors.white),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SurpriseTile extends StatelessWidget {
+  const _SurpriseTile({required this.gift, required this.onTap});
+  final SurpriseGift gift;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFFFFF5CF), Color(0xFFFFE5B4)],
+            ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFFFFB84D).withOpacity(0.5)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44, height: 44,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  gradient: BondPalette.amberGradient,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.card_giftcard_rounded,
+                    color: Colors.white, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('A surprise — ${gift.stars} ⭐',
+                        style: BondText.title(size: 15)),
+                    Text('Tap to open it!',
+                        style: BondText.body(size: 12)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: BondPalette.amberDark),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KudosTile extends StatelessWidget {
+  const _KudosTile({required this.k, required this.onTap});
+  final Kudos k;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 40, height: 40,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _iconColor(k).withOpacity(0.15),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(_icon(k), color: _iconColor(k), size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                k.message ?? _title(k),
+                style: BondText.body(
+                  size: 13,
+                  color: BondPalette.textPrimary,
+                ).copyWith(
+                  fontWeight: k.seenAt == null ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ),
+            if (k.seenAt == null)
+              Container(
+                width: 8, height: 8,
+                decoration: const BoxDecoration(
+                  color: BondPalette.pink,
+                  shape: BoxShape.circle,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  IconData _icon(Kudos k) {
+    switch (k.type) {
+      case 'STICKER':    return Icons.emoji_emotions_rounded;
+      case 'VOICE_NOTE': return Icons.mic_rounded;
+      default:           return Icons.celebration_rounded;
+    }
+  }
+
+  Color _iconColor(Kudos k) {
+    switch (k.type) {
+      case 'STICKER':    return BondPalette.amber;
+      case 'VOICE_NOTE': return BondPalette.purple;
+      default:           return BondPalette.pink;
+    }
+  }
+
+  String _title(Kudos k) {
+    switch (k.type) {
+      case 'STICKER':    return 'A sticker from your grown-up';
+      case 'VOICE_NOTE': return 'Voice note from your grown-up';
+      default:           return 'Kindness';
+    }
+  }
+}
+
+class _AdventureTile extends StatelessWidget {
+  const _AdventureTile({required this.a, required this.onDone});
+  final CoAdventure a;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    return BondCard(
+      child: Row(
+        children: [
+          Container(
+            width: 44, height: 44,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              gradient: BondPalette.purpleGradient,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.flag_rounded, color: Colors.white, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(a.title, style: BondText.title(size: 14)),
+                const SizedBox(height: 2),
+                Text(
+                  a.description.isEmpty
+                      ? '+${a.rewardStars} ⭐ reward'
+                      : a.description,
+                  style: BondText.body(size: 12),
+                ),
+              ],
+            ),
+          ),
+          if (a.status == 'PENDING')
+            ElevatedButton(
+              onPressed: onDone,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: BondPalette.purple,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: Text('Done!', style: BondText.label(size: 12, color: Colors.white)),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: BondPalette.purple.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(a.status,
+                  style: BondText.label(size: 10, color: BondPalette.purpleDark)),
+            ),
+        ],
+      ),
+    );
   }
 }
