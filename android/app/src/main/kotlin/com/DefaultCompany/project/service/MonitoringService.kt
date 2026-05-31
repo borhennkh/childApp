@@ -17,6 +17,7 @@ import com.DefaultCompany.project.monitoring.LimitsCache
 import com.DefaultCompany.project.monitoring.MonitoringPrefs
 import com.DefaultCompany.project.monitoring.ScheduleCache
 import com.DefaultCompany.project.monitoring.ScheduleEnforcer
+import com.DefaultCompany.project.monitoring.TimePassCache
 import com.DefaultCompany.project.monitoring.UsageStatsUploader
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -119,6 +120,14 @@ class MonitoringService : Service() {
         ScheduleCache.replaceFromServer(ctx, scheduleRemote)
         ScheduleEnforcer.invalidateUsageCache()
 
+        // Shop enforcement: pull active Stars-for-app-time passes so a kid
+        // who's paid to unlock an app isn't bounced by limits or schedule.
+        // Same 30s cadence as the other caches; expiry is checked against
+        // the local clock on every lookup so a recently-expired pass takes
+        // effect mid-tick without a server round-trip.
+        val timePassesRemote = DjangoApi.fetchActiveTimePasses(ctx)
+        TimePassCache.replaceFromServer(ctx, timePassesRemote)
+
         // Catch the "kid is already inside an app when the limit / schedule
         // kicks in" case the accessibility path can't handle (no new window
         // event ever fires). Cheap: one UsageStatsManager probe per check.
@@ -183,6 +192,8 @@ class MonitoringService : Service() {
         val rule = ScheduleCache.getRule(ctx) ?: return
         val fgPkg = ForegroundAppDetector.currentForeground(ctx) ?: return
         if (AppKiller.isOurPackage(ctx, fgPkg)) return
+        // Don't bounce a package the kid has paid to unlock (shop time-pass).
+        if (TimePassCache.hasActivePass(ctx, fgPkg)) return
 
         val decision = ScheduleEnforcer.evaluate(ctx, rule)
         if (decision !is ScheduleEnforcer.Decision.Block) return

@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:rive/rive.dart' hide Animation;
 
 import '../adventure_hub/daily_adventure_hub_screen.dart';
+import '../bonding/screens/daily_quests_screen.dart';
+import '../bonding/screens/family_vault_screen.dart';
+import '../bonding/widgets/level_badge.dart';
 import '../draw/models/draw_config.dart';
 import '../draw/presentation/screens/magic_draw_screen.dart';
 import '../permissions/permissions_setup_screen.dart';
@@ -321,6 +324,97 @@ class _HomePageState extends State<HomePage>
                 child: _buildMagicPaletteButton(),
               ),
             ),
+          ),
+
+          // ── Bonding (heart) → Family Vault (below Magic Palette) ─────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16 + (52 + 14) * 2,
+            left: 20,
+            child: GestureDetector(
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const FamilyVaultScreen(),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFEC4899), Color(0xFFDB2777)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFDB2777).withOpacity(0.45),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(Icons.favorite_rounded, color: Colors.white, size: 26),
+                ),
+              ),
+            ),
+          ),
+
+          // ── Daily Quests (below Bonding) ─────────────────────────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16 + (52 + 14) * 3,
+            left: 20,
+            child: GestureDetector(
+              onTap: () {
+                _isOnTop = false;
+                _mascot.pause();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const DailyQuestsScreen(),
+                  ),
+                ).then((_) {
+                  _isOnTop = true;
+                  _mascot.resume();
+                });
+              },
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFD97706).withOpacity(0.45),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(Icons.task_alt_rounded, color: Colors.white, size: 26),
+                ),
+              ),
+            ),
+          ),
+
+          // ── Level badge (top-right, below Settings) ──────────────────
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 16 + 52 + 14,
+            right: 20,
+            child: const LevelBadge(compact: true),
           ),
 
           // ── Start Adventure button ──────────────────────────────────────

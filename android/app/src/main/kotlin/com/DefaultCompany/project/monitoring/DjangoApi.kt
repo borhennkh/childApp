@@ -169,6 +169,27 @@ object DjangoApi {
         }
     }
 
+    /** GET /v2/gamification/timepass/active/<device_id>. Returns the kid's
+     *  active Stars-for-app-time purchases (parent-approved, not yet expired)
+     *  so [LimitEnforcer] / [ScheduleEnforcer] / [BlockingAccessibilityService]
+     *  can let those apps through until the pass expires. */
+    fun fetchActiveTimePasses(context: Context): JSONArray {
+        val b = base(context) ?: return JSONArray()
+        val did = deviceId(context) ?: return JSONArray()
+        val url = "$b/v2/gamification/timepass/active/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return JSONArray()
+                val raw = resp.body?.string() ?: return JSONArray()
+                JSONObject(raw).optJSONArray("passes") ?: JSONArray()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchActiveTimePasses: $e")
+            JSONArray()
+        }
+    }
+
     /** GET /commands/limits/<device_id>. Returns the active per-app limits
      *  configured by the parent (Layer 2), used to drive LIMITED enforcement. */
     fun fetchLimitsArray(context: Context): JSONArray {

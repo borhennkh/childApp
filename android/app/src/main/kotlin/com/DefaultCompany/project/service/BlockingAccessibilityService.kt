@@ -6,6 +6,7 @@ import com.DefaultCompany.project.monitoring.AppKiller
 import com.DefaultCompany.project.monitoring.DjangoApi
 import com.DefaultCompany.project.monitoring.LimitEnforcer
 import com.DefaultCompany.project.monitoring.LimitsCache
+import com.DefaultCompany.project.monitoring.TimePassCache
 import com.DefaultCompany.project.monitoring.MonitoringPrefs
 import com.DefaultCompany.project.monitoring.ScheduleCache
 import com.DefaultCompany.project.monitoring.ScheduleEnforcer
@@ -72,6 +73,11 @@ class BlockingAccessibilityService : AccessibilityService() {
         val (reason: String, label: String) = when {
             MonitoringPrefs.isBlocked(this, pkg) ->
                 "PARENT_BLOCKED" to MonitoringPrefs.appLabel(this, pkg)
+            // Time-pass bypass: the kid spent Stars on this package and the
+            // parent approved. Skip both schedule + limit checks until the
+            // pass expires; if the pkg is hard-blocked, the rule above still
+            // wins (the parent's hard block always overrides a time pass).
+            TimePassCache.hasActivePass(this, pkg) -> return
             else -> {
                 // Schedule check first (device-wide). If allowed, fall
                 // through to the per-app limit check. If blocked, label the
