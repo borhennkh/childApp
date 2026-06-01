@@ -43,6 +43,7 @@ class _FamilyVaultScreenState extends State<FamilyVaultScreen> {
     final gifts = repo.pendingGifts;
     final kudos = repo.kudos.where((k) => k.safetyStatus == 'APPROVED').toList();
     final adventures = repo.activeAdventures;
+    final tasks = repo.customTasks.where((t) => t.active).toList();
     final streaks = repo.streaks;
 
     final vaultPct = vault == null || vault.targetBondTokens == 0
@@ -211,6 +212,36 @@ class _FamilyVaultScreenState extends State<FamilyVaultScreen> {
                               ))
                           .toList(),
                     ),
+                  // Custom tasks from parent
+                  if (tasks.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    _SectionLabel('🧹 Tasks from your grown-up'),
+                    const SizedBox(height: 8),
+                    ...tasks.map((t) => Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _CustomTaskTile(
+                            task: t,
+                            onClaim: () async {
+                              final stars = await repo.claimCustomTask(t.id);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(stars > 0
+                                      ? 'Got it! +$stars ⭐'
+                                      : 'Already done — come back later!'),
+                                  backgroundColor: stars > 0
+                                      ? BondPalette.starGold
+                                      : BondPalette.textMuted,
+                                  behavior: SnackBarBehavior.floating,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(14)),
+                                ),
+                              );
+                            },
+                          ),
+                        )),
+                  ],
                   // Streaks
                   if (streaks.isNotEmpty) ...[
                     const SizedBox(height: 18),
@@ -650,6 +681,123 @@ class _AdventureTile extends StatelessWidget {
               ),
               child: Text(a.status,
                   style: BondText.label(size: 10, color: BondPalette.purpleDark)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Custom task tile — parent-defined chore the kid claims for Stars ────────
+
+class _CustomTaskTile extends StatelessWidget {
+  const _CustomTaskTile({required this.task, required this.onClaim});
+  final CustomTaskItem task;
+  final VoidCallback onClaim;
+
+  @override
+  Widget build(BuildContext context) {
+    final canClaim = task.canClaimNow;
+    final cooldownLabel = switch (task.frequency) {
+      'WEEKLY'   => 'Once a week',
+      'ONE_TIME' => 'One time only',
+      _          => 'Once a day',
+    };
+    return BondCard(
+      child: Row(
+        children: [
+          Container(
+            width: 44, height: 44,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              gradient: BondPalette.tealGradient,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(task.emoji, style: const TextStyle(fontSize: 24)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(task.name, style: BondText.title(size: 14)),
+                const SizedBox(height: 2),
+                Row(children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: BondPalette.teal.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(cooldownLabel,
+                        style: BondText.label(
+                            size: 10, color: BondPalette.tealDark)),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: BondPalette.starGold.withOpacity(0.55)),
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('⭐', style: TextStyle(fontSize: 10)),
+                      const SizedBox(width: 2),
+                      Text('+${task.rewardStars}',
+                          style: BondText.label(
+                              size: 11, color: BondPalette.textPrimary)),
+                    ]),
+                  ),
+                ]),
+              ],
+            ),
+          ),
+          if (canClaim)
+            GestureDetector(
+              onTap: onClaim,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  gradient: BondPalette.tealGradient,
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [
+                    BoxShadow(
+                      color: BondPalette.teal.withOpacity(0.30),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: const [
+                  Icon(Icons.check_rounded, color: Colors.white, size: 16),
+                  SizedBox(width: 4),
+                  Text('Done!',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700)),
+                ]),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: BondPalette.bg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: BondPalette.divider),
+              ),
+              child: Text(
+                task.frequency == 'ONE_TIME' ? 'Done ✓' : 'Done today ✓',
+                style: BondText.label(
+                    size: 11, color: BondPalette.textMuted),
+              ),
             ),
         ],
       ),

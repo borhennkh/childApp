@@ -38,6 +38,7 @@ class BondingRepository extends ChangeNotifier {
   List<FamilyStreak> _streaks = const [];
   List<CoAdventure> _active = const [];
   List<SurpriseGift> _pendingGifts = const [];
+  List<CustomTaskItem> _customTasks = const [];
   int _stars = 0;
   int _gems = 0;
   bool _loading = false;
@@ -53,6 +54,7 @@ class BondingRepository extends ChangeNotifier {
   List<FamilyStreak> get streaks => _streaks;
   List<CoAdventure> get activeAdventures => _active;
   List<SurpriseGift> get pendingGifts => _pendingGifts;
+  List<CustomTaskItem> get customTasks => _customTasks;
   bool get loading => _loading;
   String? get error => _error;
   bool get bondingEnabled => _config.bondingEnabled;
@@ -82,6 +84,7 @@ class BondingRepository extends ChangeNotifier {
           _api.activeAdventures(_pairingId!),
           _api.giftHistory(_pairingId!),
           _api.wallet(_pairingId!), // spendable balance (earned minus shop spends)
+          _api.customTasks(_pairingId!), // parent-defined chores for the kid
         ]);
         _vault = results[0] as FamilyVault?;
         _kudos = results[1] as List<Kudos>;
@@ -93,9 +96,11 @@ class BondingRepository extends ChangeNotifier {
         final sc = results[6] as Map<String, int>;
         _stars = sc['stars'] ?? 0;
         _gems = sc['gems'] ?? 0;
+        _customTasks = results[7] as List<CustomTaskItem>;
         debugPrint('   loaded: vault=${_vault != null}, kudos=${_kudos.length}, '
             'streaks=${_streaks.length}, adventures=${_active.length}, '
-            'gifts=${_pendingGifts.length}, stars=$_stars, gems=$_gems');
+            'gifts=${_pendingGifts.length}, stars=$_stars, gems=$_gems, '
+            'custom_tasks=${_customTasks.length}');
       }
     } catch (e) {
       _error = e.toString();
@@ -110,6 +115,18 @@ class BondingRepository extends ChangeNotifier {
     await _api.markKudosSeen(id);
     _kudosUnread = (_kudosUnread - 1).clamp(0, 99);
     notifyListeners();
+  }
+
+  /// Claim a parent-defined custom task. Returns the granted Stars (0 on
+  /// failure). Refreshes the full state so the new wallet + cooldown
+  /// `can_claim_now` flag propagate to the UI immediately.
+  Future<int> claimCustomTask(String taskId) async {
+    final r = await _api.claimCustomTask(taskId);
+    if (r.containsKey('stars_awarded')) {
+      await refreshAll();
+      return (r['stars_awarded'] ?? 0) as int;
+    }
+    return 0;
   }
 
   Future<void> markGiftSeen(String id) async {
