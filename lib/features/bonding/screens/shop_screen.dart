@@ -206,6 +206,8 @@ class _ShopScreenState extends State<ShopScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
+                    const _HowToEarnCard(),
+                    const SizedBox(height: 22),
                     _SectionLabel('🔓 Unlock apps with Stars'),
                     const SizedBox(height: 8),
                     if (_blocked.isEmpty)
@@ -724,6 +726,208 @@ class _LoadingShop extends StatelessWidget {
             ]),
           ),
         )),
+      ),
+    );
+  }
+}
+
+// ── How-to-earn help card ───────────────────────────────────────────────────
+
+class _HowToEarnCard extends StatefulWidget {
+  const _HowToEarnCard();
+
+  @override
+  State<_HowToEarnCard> createState() => _HowToEarnCardState();
+}
+
+class _HowToEarnCardState extends State<_HowToEarnCard> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFFFF7DF), Color(0xFFFFEDC2)],
+        ),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: BondPalette.starGold.withOpacity(0.45)),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: () => setState(() => _expanded = !_expanded),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 44, height: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: BondPalette.starGold.withOpacity(0.30),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: const Text('💡', style: TextStyle(fontSize: 24)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('How to earn Stars',
+                            style: BondText.title(size: 15)),
+                        const SizedBox(height: 2),
+                        Text(
+                          _expanded
+                              ? 'Tap to hide'
+                              : 'Tap to see all the ways',
+                          style: BondText.body(size: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: _expanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 240),
+                    child: const Icon(Icons.keyboard_arrow_down_rounded,
+                        color: BondPalette.amberDark),
+                  ),
+                ],
+              ),
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 240),
+                crossFadeState: _expanded
+                    ? CrossFadeState.showFirst
+                    : CrossFadeState.showSecond,
+                firstChild: Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Column(
+                    children: const [
+                      _EarnRow(
+                        emoji: '📖',
+                        title: 'First story today',
+                        reward: '+20 ⭐',
+                      ),
+                      _EarnRow(
+                        emoji: '🎨',
+                        title: 'First drawing today',
+                        reward: '+20 ⭐',
+                      ),
+                      _EarnRow(
+                        emoji: '🏃',
+                        title: 'First fitness today',
+                        reward: '+20 ⭐',
+                      ),
+                      _EarnRow(
+                        emoji: '🥇',
+                        title: 'All 3 in one day',
+                        reward: '+1 💎',
+                      ),
+                      _EarnRow(
+                        emoji: '✅',
+                        title: 'Daily quest done',
+                        reward: '+5–10 ⭐',
+                      ),
+                      _EarnRow(
+                        emoji: '🎯',
+                        title: 'Co-adventure with grown-up',
+                        reward: 'varies',
+                      ),
+                      _EarnRow(
+                        emoji: '🎁',
+                        title: 'Surprise gift from grown-up',
+                        reward: 'up to +25 ⭐',
+                      ),
+                      _EarnRow(
+                        emoji: '🔄',
+                        title: 'Every 7th repeat',
+                        reward: '+1 💎',
+                      ),
+                      SizedBox(height: 10),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          'Weekly cap: 50⭐ • 30💎 — after that, do more tomorrow!',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: BondPalette.textSecondary,
+                              fontWeight: FontWeight.w600,
+                              fontStyle: FontStyle.italic),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                secondChild: const SizedBox(width: double.infinity),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EarnRow extends StatelessWidget {
+  const _EarnRow({
+    required this.emoji,
+    required this.title,
+    required this.reward,
+  });
+  final String emoji;
+  final String title;
+  final String reward;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text(emoji, style: const TextStyle(fontSize: 18)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: BondPalette.textPrimary),
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                  color: BondPalette.amber.withOpacity(0.45)),
+            ),
+            child: Text(
+              reward,
+              style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: BondPalette.amberDark),
+            ),
+          ),
+        ],
       ),
     );
   }
