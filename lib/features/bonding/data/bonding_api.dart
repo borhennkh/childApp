@@ -167,6 +167,18 @@ class BondingApi {
     return {'detail': (r.data is Map) ? (r.data as Map)['detail'] : 'error'};
   }
 
+  /// HYBRID shop: list per-app approval-mode policies for this pairing so
+  /// the Shop screen can render "Buy now" vs "Ask permission" buttons
+  /// based on what the parent has pre-authorised.
+  Future<List<Map<String, dynamic>>> timePassPolicies(String pairingId) async {
+    final r = await _dio.get('v2/gamification/timepass/policy/$pairingId');
+    if (r.statusCode == 200 && r.data is Map) {
+      final list = (r.data as Map)['policies'] as List? ?? const [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
   Future<List<Map<String, dynamic>>> timePasses(String pairingId) async {
     final r = await _dio.get('v2/gamification/timepass/$pairingId');
     if (r.statusCode == 200 && r.data is List) {

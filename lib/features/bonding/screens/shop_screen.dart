@@ -32,6 +32,10 @@ class _ShopScreenState extends State<ShopScreen> {
   List<Map<String, dynamic>> _passes = const [];
   List<Map<String, dynamic>> _prizes = const [];
   List<Map<String, dynamic>> _redemptions = const [];
+  // HYBRID model — per-app approval mode. Resolved order: per-package row,
+  // pairing-wide default row, then DEFAULT_MODE.
+  Map<String, String> _policyByPackage = const {};
+  String _defaultMode = 'AUTO';
   bool _loading = true;
 
   static const _timeOptions = [
@@ -41,6 +45,10 @@ class _ShopScreenState extends State<ShopScreen> {
   ];
 
   String get _pairingId => context.read<BondingRepository>().pairingId ?? '';
+
+  /// Approval mode for a given package: per-package > pairing default > AUTO.
+  String _modeFor(String packageName) =>
+      _policyByPackage[packageName] ?? _defaultMode;
 
   @override
   void initState() {
@@ -63,6 +71,20 @@ class _ShopScreenState extends State<ShopScreen> {
     final reds = pid.isEmpty
         ? <Map<String, dynamic>>[]
         : await _api.redemptions(pid);
+    // Policies — drive the "buy now" vs "ask permission" button labels.
+    final policies =
+        pid.isEmpty ? <Map<String, dynamic>>[] : await _api.timePassPolicies(pid);
+    final pkgMap = <String, String>{};
+    String def = 'AUTO';
+    for (final p in policies) {
+      final pkg = (p['package_name'] ?? '') as String;
+      final mode = (p['mode'] ?? 'AUTO') as String;
+      if (pkg.isEmpty) {
+        def = mode;
+      } else {
+        pkgMap[pkg] = mode;
+      }
+    }
     if (!mounted) return;
     setState(() {
       _stars = wallet['stars'] ?? 0;
@@ -71,6 +93,8 @@ class _ShopScreenState extends State<ShopScreen> {
       _prizes = prizes;
       _passes = passes;
       _redemptions = reds;
+      _policyByPackage = pkgMap;
+      _defaultMode = def;
       _loading = false;
     });
   }
@@ -107,7 +131,14 @@ class _ShopScreenState extends State<ShopScreen> {
     if (res.containsKey('detail')) {
       _toast(res['detail'].toString(), ok: false);
     } else {
-      _toast('Sent to your grown-up! 🎯');
+      // Backend resolves the policy server-side; the response's status tells
+      // us whether the pass was instant-approved (AUTO) or pending (ASK).
+      final status = (res['status'] ?? 'REQUESTED') as String;
+      if (status == 'APPROVED') {
+        _toast('Unlocked for $minutes min! 🚀');
+      } else {
+        _toast('Sent to your grown-up! 🎯');
+      }
     }
     await _load();
   }
@@ -180,7 +211,7 @@ class _ShopScreenState extends State<ShopScreen> {
                     if (_blocked.isEmpty)
                       const BondCard(
                         child: Text(
-                          'No locked apps right now.',
+                          "No locked apps right now. Ask your grown-up to block an app — then you can buy time with your Stars!",
                           style: TextStyle(
                               color: BondPalette.textSecondary, fontSize: 13),
                         ),
@@ -191,6 +222,7 @@ class _ShopScreenState extends State<ShopScreen> {
                             child: _BlockedCard(
                               app: app,
                               pass: _passFor(app['package_name'] as String),
+                              mode: _modeFor(app['package_name'] as String),
                               onBuy: _buyTime,
                             ),
                           )),
@@ -306,9 +338,16 @@ class _SectionLabel extends StatelessWidget {
 // ── Blocked app card ─────────────────────────────────────────────────────────
 
 class _BlockedCard extends StatelessWidget {
-  const _BlockedCard({required this.app, required this.pass, required this.onBuy});
+  const _BlockedCard({
+    required this.app,
+    required this.pass,
+    required this.mode,
+    required this.onBuy,
+  });
   final Map<String, dynamic> app;
   final Map<String, dynamic>? pass;
+  /// 'AUTO' or 'ASK' — drives button colour + label.
+  final String mode;
   final Future<void> Function(Map<String, dynamic>, int, int) onBuy;
 
   static const _opts = [
@@ -388,7 +427,25 @@ class _BlockedCard extends StatelessWidget {
             ),
           ]),
           if (!active && !waiting) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
+            // Mode hint above buttons so the kid knows what to expect.
+            Row(children: [
+              Icon(
+                mode == 'AUTO' ? Icons.bolt_rounded : Icons.front_hand_rounded,
+                size: 14,
+                color: mode == 'AUTO' ? const Color(0xFF65C18C) : BondPalette.amberDark,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                mode == 'AUTO' ? 'Instant unlock' : 'Asks your grown-up first',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: mode == 'AUTO' ? const Color(0xFF65C18C) : BondPalette.amberDark,
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -396,23 +453,35 @@ class _BlockedCard extends StatelessWidget {
                 final label = o.$1;
                 final mins = o.$2;
                 final cost = o.$3;
+                final isAuto = mode == 'AUTO';
                 return GestureDetector(
                   onTap: () => onBuy(app, mins, cost),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      gradient: BondPalette.amberGradient,
+                      gradient: isAuto
+                          ? const LinearGradient(
+                              colors: [Color(0xFF65C18C), Color(0xFF3D9B66)],
+                            )
+                          : BondPalette.amberGradient,
                       borderRadius: BorderRadius.circular(14),
                       boxShadow: [
                         BoxShadow(
-                          color: BondPalette.amber.withOpacity(0.30),
+                          color: (isAuto ? const Color(0xFF65C18C) : BondPalette.amber)
+                              .withOpacity(0.30),
                           blurRadius: 8,
                           offset: const Offset(0, 3),
                         ),
                       ],
                     ),
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(
+                        isAuto ? Icons.bolt_rounded : Icons.front_hand_rounded,
+                        size: 12,
+                        color: Colors.white,
+                      ),
+                      const SizedBox(width: 4),
                       Text(label,
                           style: BondText.label(
                               size: 12, color: Colors.white)),
