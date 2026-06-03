@@ -159,6 +159,23 @@ class StoryAiService {
     return null;
   }
 
+  /// List a child's completed adventures for the library. Returns lightweight
+  /// metadata only (no beats/images): { id, title, status, current_beat,
+  /// created_at, completed_at }.
+  Future<List<dynamic>> fetchCompletedSessions(String childId) async {
+    try {
+      final url =
+          Uri.parse('$_baseUrl/sessions/by-child/$childId?status=completed');
+      final res = await http.get(url).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as List<dynamic>;
+      }
+    } catch (e) {
+      _log('❌ fetchCompletedSessions error: $e');
+    }
+    return [];
+  }
+
   /// Get the latest session for a child (any status).
   Future<Map<String, dynamic>?> getLatestSession(String childId) async {
     try {
