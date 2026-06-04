@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'app.dart';
 import 'core/api/dio_client.dart';
+import 'core/network/dev_http_overrides.dart';
 import 'core/services/auth_service.dart';
 import 'core/services/character_service.dart';
 import 'features/bonding/data/bonding_repository.dart';
@@ -9,7 +10,10 @@ import 'features/fitness/presentation/view_models/fitness_view_model.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
+  // Trust the gateway's self-signed cert in debug builds (see class doc).
+  DevHttpOverrides.installForDev();
+
   print('🚀 App starting...');
   
   // Restore persisted character choice before any screen mounts

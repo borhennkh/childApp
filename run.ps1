@@ -22,9 +22,10 @@ if (-not $ip) {
     $ip = "10.0.2.2"
 }
 
-$apiUrl          = "http://${ip}:3000"
-$djangoUrl       = "http://${ip}:8001/api"
-$storytellerUrl  = "http://${ip}:3001"
+# All client traffic goes through the Nginx API gateway over HTTPS (:443).
+$apiUrl          = "https://${ip}/api/core"
+$djangoUrl       = "https://${ip}/api/monitoring"
+$storytellerUrl  = "https://${ip}/api/storyteller"
 
 Write-Host "OK  IP detected      : $ip"              -ForegroundColor Cyan
 Write-Host "OK  API URL          : $apiUrl"           -ForegroundColor Green

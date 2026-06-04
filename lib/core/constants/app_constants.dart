@@ -1,18 +1,19 @@
 class AppConstants {
-  // API Configuration
+  // API Configuration — all traffic goes through the Nginx API gateway over
+  // HTTPS (:443), which routes by URL prefix to the backend microservices.
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://10.0.2.2:3000',
+    defaultValue: 'https://10.0.2.2/api/core',
   );
 
   static const String djangoBaseUrl = String.fromEnvironment(
     'DJANGO_BASE_URL',
-    defaultValue: 'http://10.0.2.2:8001/api',
+    defaultValue: 'https://10.0.2.2/api/monitoring',
   );
 
   static const String storytellerBaseUrl = String.fromEnvironment(
     'STORYTELLER_BASE_URL',
-    defaultValue: 'http://10.0.2.2:3001',
+    defaultValue: 'https://10.0.2.2/api/storyteller',
   );
   
   // Storage Keys
