@@ -39,18 +39,28 @@ class PairingService {
   }
   
   /// Refresh device tokens
-  Future<String> refreshTokens(String deviceId, String refreshToken) async {
+  Future<({String accessToken, String refreshToken})> refreshTokens(
+    String deviceId,
+    String refreshToken,
+  ) async {
     try {
+      // The device refresh endpoint reads the refresh token from the
+      // Authorization header (NOT the request body), and rotates it on every
+      // call — returning a fresh access+refresh pair while invalidating the
+      // old refresh token. We must therefore send it as a Bearer token and
+      // persist BOTH returned tokens, or the next refresh will 401.
       final response = await _dio.post(
         ApiEndpoints.refreshToken,
-        data: {
-          'deviceId': deviceId,
-          'refreshToken': refreshToken,
-        },
+        options: Options(
+          headers: {'Authorization': 'Bearer $refreshToken'},
+        ),
       );
-      
+
       if (response.statusCode == 200) {
-        return response.data['accessToken'] as String;
+        return (
+          accessToken: response.data['accessToken'] as String,
+          refreshToken: response.data['refreshToken'] as String,
+        );
       } else {
         throw ApiError.fromJson(response.data as Map<String, dynamic>);
       }

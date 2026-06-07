@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import '../services/storage_service.dart';
 import '../services/pairing_service.dart';
+import '../models/api_error.dart';
 import 'api_endpoints.dart';
 
 class AuthInterceptor extends Interceptor {
@@ -90,16 +91,24 @@ class AuthInterceptor extends Interceptor {
     }
     
     try {
-      final newAccessToken = await pairingService.refreshTokens(deviceId, refreshToken);
-      
-      // Store new access token
-      await _storageService.saveAccessToken(newAccessToken);
+      final tokens = await pairingService.refreshTokens(deviceId, refreshToken);
+
+      // Persist BOTH tokens — the server rotates the refresh token on each
+      // refresh, so the old one is invalid after this call.
+      await _storageService.saveAccessToken(tokens.accessToken);
+      await _storageService.saveRefreshToken(tokens.refreshToken);
       debugPrint('✅ Token refreshed successfully');
     } catch (e) {
-      debugPrint('❌ Token refresh failed (likely 401): $e');
-      // Clear tokens to force re-pairing on next app launch
-      await _storageService.deleteTokens();
-      // Don't throw - let the request proceed and show appropriate error
+      // Only force re-pairing on a definitive 401 (expired/rotated refresh
+      // token). A transient network error — e.g. the backend briefly
+      // unreachable right after the app reopens — must NOT wipe the session.
+      if (e is ApiError && e.statusCode == 401) {
+        debugPrint('❌ Refresh rejected (401) — clearing tokens for re-pair: $e');
+        await _storageService.deleteTokens();
+      } else {
+        debugPrint('⚠️ Token refresh failed (transient) — keeping tokens: $e');
+      }
+      // Don't rethrow - let the request proceed and surface its own error.
     }
   }
   

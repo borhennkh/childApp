@@ -3,17 +3,17 @@ class AppConstants {
   // HTTPS (:443), which routes by URL prefix to the backend microservices.
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://10.0.2.2/api/core',
+    defaultValue: 'https://192.168.1.154/api/core',
   );
 
   static const String djangoBaseUrl = String.fromEnvironment(
     'DJANGO_BASE_URL',
-    defaultValue: 'https://10.0.2.2/api/monitoring',
+    defaultValue: 'https://192.168.1.154/api/monitoring',
   );
 
   static const String storytellerBaseUrl = String.fromEnvironment(
     'STORYTELLER_BASE_URL',
-    defaultValue: 'https://10.0.2.2/api/storyteller',
+    defaultValue: 'https://192.168.1.154/api/storyteller',
   );
   
   // Storage Keys

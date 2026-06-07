@@ -15,16 +15,56 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import android.content.pm.ApplicationInfo
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 object DjangoApi {
     private const val TAG = "DjangoApi"
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+    // Cached OkHttp client. On debug / LAN builds it trusts the API gateway's
+    // self-signed TLS certificate, mirroring dev_http_overrides.dart on the
+    // Flutter side. Without this every native upload (app list, usage, status,
+    // command polling) fails the TLS handshake against the self-signed gateway
+    // and is silently swallowed. The relaxed trust is NEVER active in release
+    // builds (gated on the app's debuggable flag).
+    @Volatile private var cachedClient: OkHttpClient? = null
+
+    private fun client(ctx: Context): OkHttpClient {
+        cachedClient?.let { return it }
+        return synchronized(this) {
+            cachedClient ?: buildClient(ctx.applicationContext).also { cachedClient = it }
+        }
+    }
+
+    private fun buildClient(ctx: Context): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+
+        val debuggable = (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (debuggable) {
+            try {
+                val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                })
+                val sslContext = SSLContext.getInstance("TLS")
+                sslContext.init(null, trustAll, SecureRandom())
+                builder.sslSocketFactory(sslContext.socketFactory, trustAll[0] as X509TrustManager)
+                builder.hostnameVerifier { _, _ -> true }
+            } catch (e: Exception) {
+                Log.w(TAG, "dev TLS trust-all setup failed: $e")
+            }
+        }
+        return builder.build()
+    }
 
     private fun base(ctx: Context): String? = MonitoringPrefs.getApiBase(ctx)
 
@@ -36,7 +76,7 @@ object DjangoApi {
         val url = "$b/commands/pending?device_id=${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
         val req = Request.Builder().url(url).get().build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            client(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return JSONArray()
                 val body = resp.body?.string() ?: return JSONArray()
                 val root = JSONObject(body)
@@ -57,7 +97,7 @@ object DjangoApi {
             .toRequestBody(JSON)
         val req = Request.Builder().url("$b/commands/status").post(body).build()
         return try {
-            client.newCall(req).execute().use { it.isSuccessful }
+            client(context).newCall(req).execute().use { it.isSuccessful }
         } catch (e: Exception) {
             Log.w(TAG, "postCommandStatus: $e")
             false
@@ -77,7 +117,7 @@ object DjangoApi {
             .toRequestBody(JSON)
         val req = Request.Builder().url("$b/start/update-status").post(body).build()
         return try {
-            client.newCall(req).execute().use { it.isSuccessful }
+            client(context).newCall(req).execute().use { it.isSuccessful }
         } catch (e: Exception) {
             Log.w(TAG, "updateDeviceStatus: $e")
             false
@@ -136,7 +176,7 @@ object DjangoApi {
         val url = "$b/commands/blocked?device_id=${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
         val req = Request.Builder().url(url).get().build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            client(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return JSONArray()
                 val raw = resp.body?.string() ?: return JSONArray()
                 JSONObject(raw).optJSONArray("blocked_apps") ?: JSONArray()
@@ -157,7 +197,7 @@ object DjangoApi {
         val url = "$b/commands/schedule/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
         val req = Request.Builder().url(url).get().build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            client(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val raw = resp.body?.string() ?: return null
                 // Backend wraps the payload as { "schedule": {...} | null }
@@ -179,7 +219,7 @@ object DjangoApi {
         val url = "$b/v2/gamification/timepass/active/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
         val req = Request.Builder().url(url).get().build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            client(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return JSONArray()
                 val raw = resp.body?.string() ?: return JSONArray()
                 JSONObject(raw).optJSONArray("passes") ?: JSONArray()
@@ -198,7 +238,7 @@ object DjangoApi {
         val url = "$b/commands/limits/${java.net.URLEncoder.encode(did, Charsets.UTF_8.name())}"
         val req = Request.Builder().url(url).get().build()
         return try {
-            client.newCall(req).execute().use { resp ->
+            client(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return JSONArray()
                 val raw = resp.body?.string() ?: return JSONArray()
                 JSONObject(raw).optJSONArray("limits") ?: JSONArray()
@@ -230,7 +270,7 @@ object DjangoApi {
             .toRequestBody(JSON)
         val req = Request.Builder().url("$b/reports/blocked-attempt").post(body).build()
         return try {
-            client.newCall(req).execute().use { it.isSuccessful }
+            client(context).newCall(req).execute().use { it.isSuccessful }
         } catch (e: Exception) {
             Log.w(TAG, "postBlockedAttempt(reason=$reason): $e")
             false
@@ -253,7 +293,7 @@ object DjangoApi {
         val body = payload.toString().toRequestBody(JSON)
         val req = Request.Builder().url("$b/reports/app-usage").post(body).build()
         return try {
-            client.newCall(req).execute().use { it.isSuccessful }
+            client(context).newCall(req).execute().use { it.isSuccessful }
         } catch (e: Exception) {
             Log.w(TAG, "postAppUsage: $e")
             false
@@ -269,7 +309,7 @@ object DjangoApi {
             .toRequestBody(JSON)
         val req = Request.Builder().url("$b/start/apps/$did").post(body).build()
         return try {
-            client.newCall(req).execute().use { it.isSuccessful }
+            client(context).newCall(req).execute().use { it.isSuccessful }
         } catch (e: Exception) {
             Log.w(TAG, "pushInstalledApps: $e")
             false

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
+import '../models/api_error.dart';
 import '../models/child_profile.dart';
 import 'django_integration_service.dart';
 import 'native_monitoring_bridge.dart';
@@ -140,16 +141,25 @@ class AuthService extends ChangeNotifier {
     }
     
     try {
-      final newAccessToken = await _pairingService.refreshTokens(deviceId, refreshToken);
-      
-      // Store new access token
-      await _storageService.saveAccessToken(newAccessToken);
-      
+      final tokens = await _pairingService.refreshTokens(deviceId, refreshToken);
+
+      // Persist BOTH tokens — the server rotates the refresh token on every
+      // call, so keeping the old one would break the next refresh.
+      await _storageService.saveAccessToken(tokens.accessToken);
+      await _storageService.saveRefreshToken(tokens.refreshToken);
+
       notifyListeners();
     } catch (e) {
-      // Refresh failed (401 INVALID_REFRESH_TOKEN or network error) - logout
-      debugPrint('❌ Token refresh failed: $e');
-      await logout();
+      // Only log out on a definitive auth rejection (expired/rotated refresh
+      // token). A transient network error — e.g. the backend is briefly
+      // unreachable right after the app reopens — must NOT wipe the session,
+      // or we would force a needless re-pair and orphan the parent's rules.
+      if (e is ApiError && e.statusCode == 401) {
+        debugPrint('❌ Refresh rejected (401) — logging out: $e');
+        await logout();
+      } else {
+        debugPrint('⚠️ Token refresh failed (transient, keeping session): $e');
+      }
       rethrow;
     }
   }
